@@ -119,7 +119,11 @@ Move between tabs with `Tab`, the arrow keys or a mouse click. Scroll with the a
 | Report | Time spent in each profile and what each process cost in it | `1` `7` `T` `M` `Y` for 1 day, 7 days, 2 weeks, 1 month, 3 months; `E` export for AI |
 | Settings | The main config values, with the CPU and disk they cost now and with your changes | `+` `-` change, `S` save, `U` undo |
 
-Changes in Profiles and Settings are a draft until you press `S`. The config is checked before it is written, and the previous one is kept as `config.json.bak`. If you quit with unsaved changes, the first `Q` only warns you.
+Changes in Profiles and Settings are a draft until you press `S`. The config is checked before it is written (profile names, power plan GUIDs, every number within its range), and the previous one is kept as `config.json.bak`. If you quit with unsaved changes, the first `Q` only warns you.
+
+You can also edit `config.json` by hand or let an AI agent do it. The agent and the monitor load it within a few seconds, and a config that does not pass the checks is ignored (the previous one stays, the reason goes to `agent.err`). The console reloads it too. If you have unsaved changes at that moment, `S` is blocked so the outside edit is not overwritten, and `U` reads the file again.
+
+A new power plan for the profile that is active right now is applied at once. Every config change the agent loads is written to `logs\settings.jsonl`. When the monitor thresholds or intervals change inside the period shown, the Report tab says so: the totals stay exact, but the lists of processes before and after the change are not fully comparable.
 
 ### Settings
 
@@ -149,7 +153,8 @@ In the Report tab, `E` writes a Markdown file of about 20 KB to `C:\Tools\pc-opt
 | Path | Content |
 |---|---|
 | `C:\Tools\pc-opt\pcopt\config.json` | Your configuration |
-| `C:\Tools\pc-opt\pcopt\logs\transitions.jsonl` | Every profile switch |
+| `C:\Tools\pc-opt\pcopt\logs\transitions.jsonl` | Every profile switch, with the apps calmed during the profile that ended (also in the History tab) |
+| `C:\Tools\pc-opt\pcopt\logs\settings.jsonl` | Every config change: key, old value, new value |
 | `C:\Tools\pc-opt\pcopt\logs\agent.err` | Agent errors, if any |
 | `C:\Tools\pc-opt\pcopt\logs\report_cache\` | One small summary per day |
 | `C:\ProgramData\PcOpt\monitor\` | Monitor data, one CSV per day (older days gzipped) |

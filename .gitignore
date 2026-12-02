@@ -16,3 +16,5 @@ crashout/*.new
 crashout/*.tmp
 # personal benchmark of a local model setup, not part of CRASHOUT
 tools/
+# context for Claude, local only
+CLAUDE.md

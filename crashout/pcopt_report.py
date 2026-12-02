@@ -275,6 +275,33 @@ def report_data(days: int, only: str | None = None, top: int = 15, idle_top: int
     return first, last, out
 
 
+SETTINGS_LOG = os.path.join(HERE, "logs", "settings.jsonl")  # written by the agent on every config change
+
+
+def monitor_changes(first: str, last: str) -> list:
+    """[(time, "key old → new, ...")] for the changes of the monitor's settings between the days first and last
+    (thresholds, intervals, snapshots): the process lists before and after such a change are not fully comparable,
+    the totals are."""
+    out = []
+    try:
+        with open(SETTINGS_LOG, encoding="utf-8") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return out
+    for ln in lines:
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if not first <= e.get("ts", "")[:10] <= last:
+            continue
+        ch = [f"{k[8:]} {a} → {b}" for k, a, b in e.get("changes", [])
+              if k.startswith("monitor.") and k != "monitor.keep_days"]
+        if ch:
+            out.append((e["ts"], ", ".join(ch)))
+    return out
+
+
 def report_lines(days: int, only: str | None = None, top: int = 15, idle_top: int = 5) -> list:
     """The report as plain text lines (export, command line)."""
     d = report_data(days, only, top, idle_top)
@@ -282,6 +309,8 @@ def report_lines(days: int, only: str | None = None, top: int = 15, idle_top: in
         return [f"No data in {MONDIR}."]
     first, last, profs = d
     out = [f"{first} to {last}   (CPU: 100 % = 1 core)"]
+    for ts, what in monitor_changes(first, last):
+        out.append(f"monitor settings changed {ts[5:16]}: {what} (process lists before and after differ)")
     for p in profs:
         out += ["", f"{p['name'].upper()}   {p['hours']:.1f} h   CPU {p['busy']:.1f} %   RAM {p['ram_gb']:.1f} GB   "
                     f"{p['n']} processes",

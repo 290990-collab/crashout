@@ -7,8 +7,11 @@ On top of that:
 - pcopt_alerts: every hour, serious errors in the event log -> Windows notification;
 - pcopt_inventory: programs / services / startup entries / tasks added or removed (event driven, own thread).
 A missing power plan falls back to Balanced (one notification), it is not retried every poll.
-State for the TUI in state.json; manual override from the TUI in override.json; transitions in logs/."""
+State for the TUI in state.json; manual override from the TUI in override.json; transitions in logs/ (with the
+apps calmed during the profile that ends), config changes in logs/settings.jsonl (every edit the agent loads, from
+the console or by hand, so the report can say when the monitor thresholds changed)."""
 import ctypes
+import json
 import os
 import sys
 import threading
@@ -23,6 +26,7 @@ import pcopt_learn as learn  # noqa: E402
 import pcopt_inventory as inventory  # noqa: E402
 
 ERRLOG = os.path.join(core.LOGDIR, "agent.err")
+SETTINGS_LOG = os.path.join(core.LOGDIR, "settings.jsonl")
 BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
 _last_err: dict = {}
 
@@ -73,10 +77,46 @@ def apply_plan(want: str, label: str) -> str:
         return core.active_plan()
 
 
+def _flat(d: dict, pre: str = "") -> dict:
+    """{"monitor.interval_s": 10, ...}: dicts are walked, any other value (lists included) is one leaf."""
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out.update(_flat(v, pre + k + "."))
+        else:
+            out[pre + k] = v
+    return out
+
+
+def config_changes(old: dict, new: dict) -> list:
+    """[[key, old value, new value]] between two configs, notes left out (free text, not settings)."""
+    a, b = _flat({k: v for k, v in old.items() if k != "notes"}), _flat({k: v for k, v in new.items() if k != "notes"})
+    return [[k, a.get(k), b.get(k)] for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+def log_settings(changes: list) -> None:
+    os.makedirs(core.LOGDIR, exist_ok=True)
+    if os.path.exists(SETTINGS_LOG) and os.path.getsize(SETTINGS_LOG) > 1 << 20:
+        os.replace(SETTINGS_LOG, SETTINGS_LOG + ".1")
+    with open(SETTINGS_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "changes": changes}, ensure_ascii=False) + "\n")
+
+
+def first_config() -> tuple:
+    """(config, mtime); a missing or invalid config.json is retried every 30 s instead of ending the agent."""
+    while True:
+        try:
+            m = os.path.getmtime(core.CONFIG)
+            return core.load_config(), m
+        except Exception:  # noqa: BLE001
+            _log_error("config at start rejected, retry in 30 s")
+            time.sleep(30)
+
+
 def main() -> None:
     _single_instance()
-    cfg = core.load_config()
-    cfg_mtime = os.path.getmtime(core.CONFIG)
+    cfg, cfg_mtime = first_config()
+    replan = False          # the plan of the active profile was changed in the config: apply it now
     last_seen: dict = {}
     profile = None          # None until the first decision
     since = core.now_s()
@@ -89,9 +129,18 @@ def main() -> None:
             if m != cfg_mtime:
                 cfg_mtime = m
                 try:
-                    cfg = core.load_config()
+                    new = core.load_config()
                 except Exception:  # noqa: BLE001  (bad edit: keep the previous config, say why)
+                    new = None
                     _log_error("config reload rejected, previous config kept")
+                if new is not None:
+                    changes = config_changes(cfg, new)
+                    if changes:
+                        log_settings(changes)
+                    if profile in new["profiles"] and profile in cfg["profiles"] and \
+                            new["profiles"][profile]["plan"].lower() != cfg["profiles"][profile]["plan"].lower():
+                        replan = True
+                    cfg = new
             now = core.now_s()
             names, paths = core.process_snapshot(core.needs_paths(cfg))
             eff, eff_all = cfg, cfg
@@ -125,11 +174,21 @@ def main() -> None:
                     apply = True
                 if apply and want != cur_plan:
                     cur_plan = apply_plan(want, cfg["profiles"][target]["label"])
-                core.log_transition({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": profile, "to": target,
-                                     "why": matched.get(target) or (["override"] if override else
-                                                                    ["away"] if away else []),
-                                     "plan": cur_plan, "applied": apply})
-                profile, since = target, now
+                entry = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": profile, "to": target,
+                         "why": matched.get(target) or (["override"] if override else ["away"] if away else []),
+                         "plan": cur_plan, "applied": apply}
+                done = calmer.take_period()
+                if done:
+                    entry["calmed"] = done  # apps calmed while the profile that ends ("from") ran
+                core.log_transition(entry)
+                profile, since, replan = target, now, False
+            elif replan:
+                replan = False
+                want = cfg["profiles"][profile]["plan"].lower()
+                if want != cur_plan:
+                    cur_plan = apply_plan(want, cfg["profiles"][profile]["label"])
+                    core.log_transition({"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "from": profile, "to": profile,
+                                         "why": ["plan changed"], "plan": cur_plan, "applied": True})
             try:
                 calmed = calmer.step(eff_all, profile, core.LAST_PROCS)
             except Exception:  # noqa: BLE001

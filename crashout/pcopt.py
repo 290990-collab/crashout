@@ -322,6 +322,8 @@ def tab_history(plans, cw):
                   Text(e["to"], style=th.PROFILE.get(e["to"], th.FG)),
                   ", ".join("manual" if w == "override" else w for w in e["why"]) or th.dim("-"),
                   plans.get(e["plan"], e["plan"][:8]) + ("" if e["applied"] else " (kept)"))
+        if e.get("calmed"):  # apps calmed while the "from" profile ran
+            t.add_row("", "", "", th.dim("calmed: " + ", ".join(x.removesuffix(".exe") for x in e["calmed"])), "")
     return th.section("Profile switches", t if rows_ else th.dim("none yet"))
 
 
@@ -390,6 +392,10 @@ def tab_report(data, days, cw):
     label = next((lb for _, d, lb in PERIODS if d == days), f"{days} days")
     rows(per, ("Period", th.segments([lb for _, _, lb in PERIODS], label)),
          ("Range", f"{data[0][5:]} → {data[1][5:]}" if data else th.dim("no data")))
+    for ts, what in (rep.monitor_changes(data[0], data[1]) if data else []):
+        rows(per, ("Changed", Text(f"{ts[5:16]}  {what}", style=th.WARN)))
+    if data and rep.monitor_changes(data[0], data[1]):
+        rows(per, ("", th.dim("monitor settings changed in this period: totals are exact, process lists differ")))
     parts = [th.section("Usage", per)]
     if not data:
         return Group(*parts)
@@ -543,6 +549,9 @@ def main():
             cw = th.content_width(w)
             margin = (w - cw) // 2  # the whole interface is one centred column
             audio = {}
+            sync_msg = editor.sync()  # config.json edited outside the console
+            if sync_msg:
+                msg, cfg = sync_msg, editor.saved
             try:  # a broken data file shows up in its tab instead of closing the console
                 st = core.read_json(core.STATE)
                 if name in ("Health", "Profiles"):

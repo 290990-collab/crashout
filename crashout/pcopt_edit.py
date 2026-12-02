@@ -1,8 +1,11 @@
 """CRASHOUT editing: the Settings tab (config values with a live cost estimate) and the editing part of the Profiles
 tab (power plan per profile with what that plan does, apps that trigger a profile). All edits go to a draft copy of
-config.json; S saves it (validated, config.json.bak kept), U drops the draft."""
+config.json; S saves it (validated, config.json.bak kept), U drops the draft and reads config.json again.
+config.json can also change outside the console (by hand, an AI agent, another console): without unsaved changes the
+console reloads it at once; with unsaved changes S is refused, so the outside edit is never overwritten."""
 import copy
 import ctypes
+import os
 import re
 import subprocess
 import time
@@ -122,20 +125,59 @@ class Editor:
     def __init__(self, cfg, order, theme=None):  # theme: unused, kept for old callers
         self.saved, self.order = cfg, order
         self.draft = copy.deepcopy(cfg)
+        self.mtime = self._mtime()
+        self.outside = False      # config.json changed outside while there were unsaved changes
         self.sel = {"Settings": 0, "Profiles": 0}
         self.picker = None        # (title, items, index, on_pick) while choosing from a list
         self.cpu = cs.CpuWatch()
         self.cpu.read()
         self.calib = None
         self.quit_armed = False
+        self._times = {}          # seconds per profile in the newest day summary (monitor CPU estimate)
         self.audio = lambda: {}   # set by the console: on-demand audio services, new / missing (pcopt_inventory)
         # Settings footprint: CPU averages since the tab opened (5 s refresh loses nothing), monitor CPU + disk 30 s
         self._cpu_c = _Every(self.cpu.read, 5)
-        self._disk_c = _Every(lambda: (cs.monitor_cpu_logged(), cs.disk_now()), 30)
+        self._disk_c = _Every(lambda: (*cs.monitor_cpu_logged(), cs.disk_now()), 30)
 
     @property
     def dirty(self):
         return self.draft != self.saved
+
+    @staticmethod
+    def _mtime():
+        try:
+            return os.path.getmtime(core.CONFIG)
+        except OSError:
+            return None
+
+    def _reload(self):
+        """config.json from disk as the saved config and the draft; False if it is not valid (kept as it was)."""
+        try:
+            cfg = core.load_config(core.CONFIG)
+        except (OSError, ValueError, KeyError):
+            return False
+        self.saved, self.draft, self.outside = cfg, copy.deepcopy(cfg), False
+        self.order[:] = sorted(cfg["profiles"], key=lambda p: -cfg["profiles"][p]["priority"])
+        self.sel["Profiles"] = min(self.sel["Profiles"], len(self.order) - 1)
+        return True
+
+    def sync(self):
+        """Called by the console every refresh: picks up an outside change of config.json. Returns a message or ""."""
+        m = self._mtime()
+        if m == self.mtime:
+            return ""
+        self.mtime = m
+        try:
+            disk = core.load_config(core.CONFIG)
+        except (OSError, ValueError, KeyError) as e:
+            return f"config.json changed outside and is not valid ({e}): the agent keeps the previous one"
+        if disk == self.saved:
+            return ""
+        if not self.dirty:
+            self._reload()
+            return "config.json changed outside the console: reloaded"
+        self.outside = True
+        return "config.json changed outside the console: S is blocked, U reloads it (your changes are dropped)"
 
     # ---- rendering ----
     @staticmethod
@@ -162,7 +204,8 @@ class Editor:
             self.calib = cs.calibration() or {}
         c = th.Cols(cw, ST)
         d, s = self.draft, self.saved
-        cpu, mon, disk = self._cpu_c.get(), *self._disk_c.get()
+        cpu, (mon, times, disk) = self._cpu_c.get(), self._disk_c.get()
+        self._times = times
         t = c.table("left", "right", "left", "left")
         for i, (path, label, unit, _) in enumerate(cs.FIELDS):
             v, v0 = cs.get(d, path), cs.get(s, path)
@@ -186,7 +229,8 @@ class Editor:
         f = lambda x, n=2: "-" if x is None else f"{x:.{n}f}"  # noqa: E731
         kd0, kd1 = cs.get(s, ("monitor", "keep_days")) or 14, cs.get(d, ("monitor", "keep_days")) or 14
         rows_ = [("Agent CPU", agent, scale(agent, ("poll_s",)), "%/core", 2),
-                 ("Monitor CPU", mon, scale(mon, ("monitor", "interval_s")), "%/core", 2),
+                 ("Monitor CPU", mon, mon * cs.monitor_samples(d, self._times) / cs.monitor_samples(s, self._times)
+                  if mon else mon, "%/core", 2),
                  ("Console CPU", cpu.get("console"), None, "%/core", 2),
                  ("Disk in use", disk, None, "MB", 1)]
         if est0:
@@ -282,14 +326,20 @@ class Editor:
         if k == "s":
             if not self.dirty:
                 return True, "Nothing to save"
+            self.sync()
+            if self.outside:
+                return True, "Not saved: config.json changed outside the console. U reloads it"
             err = cs.save(self.draft)
             if err:
                 return True, err
             self.saved = copy.deepcopy(self.draft)
+            self.mtime = self._mtime()
             return True, "Saved (previous config in config.json.bak)"
         if k == "u":
-            self.draft = copy.deepcopy(self.saved)
-            return True, "Changes dropped"
+            if self._reload():
+                return True, "Changes dropped, config.json read again"
+            self.draft, self.outside = copy.deepcopy(self.saved), False
+            return True, "Changes dropped (config.json on disk is not valid: the console keeps the last good one)"
         if tab == "Settings" and k in ("+", "-", "="):
             path = cs.FIELDS[self.sel[tab]][0]
             cs.put(self.draft, path, cs.step(path, cs.get(self.draft, path), -1 if k == "-" else 1))

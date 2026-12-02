@@ -137,6 +137,7 @@ class Calmer:
         self.done = {}      # pid -> exe name, calmed by us
         self.tried = set()  # (pid, name) already looked at in this calm period
         self.active = False
+        self.period = set()  # exe names calmed since the last take_period() (the agent logs them per profile)
 
     def _save(self):
         top = dict(sorted(self.sc.items(), key=lambda x: -x[1])[:20])
@@ -187,6 +188,7 @@ class Calmer:
                 if alive.get(pid) == name:
                     if apps and name.startswith(apps):
                         self.done[pid] = name
+                        self.period.add(name)
                         self.tried.add((pid, name))
                     else:
                         self.set(pid, False)
@@ -211,6 +213,7 @@ class Calmer:
                 r = self.set(pid, True)
                 if r:
                     self.done[pid], changed = name, True
+                    self.period.add(name)
                 elif r is None and name in self.auto and not any(n == name for n in self.done.values()):
                     self.denied.add(name)
                     denied = True
@@ -227,6 +230,11 @@ class Calmer:
         if changed:
             self._save()
         return len(self.done)
+
+    def take_period(self) -> list:
+        """Sorted exe names calmed since the previous call, then forgotten."""
+        out, self.period = sorted(self.period), set()
+        return out
 
     def release(self, procs: list) -> None:
         """Puts every calmed process back (agent exit)."""

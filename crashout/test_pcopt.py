@@ -237,6 +237,117 @@ class Settings(unittest.TestCase):
             core.CONFIG = old
             shutil.rmtree(d)
 
+    def test_editor_never_overwrites_an_outside_edit(self):
+        import json
+        import pcopt_edit as ed
+        d = tempfile.mkdtemp()
+        old = core.CONFIG
+        try:
+            core.CONFIG = os.path.join(d, "config.json")
+            with open(core.CONFIG, "w", encoding="utf-8") as f:
+                json.dump(CFG, f)
+            order = sorted(CFG["profiles"], key=lambda p: -CFG["profiles"][p]["priority"])
+            e = ed.Editor(core.load_config(core.CONFIG), order)
+
+            def outside(**kw):
+                c = core.load_config(core.CONFIG)
+                c.update(kw)
+                with open(core.CONFIG, "w", encoding="utf-8") as f:
+                    json.dump(c, f)
+                e.mtime = None  # the file system clock may not tick between two writes in a test
+
+            outside(hold_s=30)                                     # no unsaved changes: reloaded
+            self.assertIn("reloaded", e.sync())
+            self.assertEqual(e.saved["hold_s"], 30)
+            e.draft["poll_s"] = 5                                  # unsaved change, then an outside edit
+            outside(hold_s=10)
+            self.assertIn("blocked", e.sync())
+            self.assertIn("Not saved", e.key("s", "Settings", {})[1])
+            self.assertEqual(core.load_config(core.CONFIG)["hold_s"], 10)     # the outside edit survived
+            e.key("u", "Settings", {})                             # U reads the file again
+            self.assertEqual((e.saved["hold_s"], e.dirty), (10, False))
+            e.draft["poll_s"] = 5
+            self.assertIn("Saved", e.key("s", "Settings", {})[1])
+            self.assertEqual(core.load_config(core.CONFIG)["poll_s"], 5)
+        finally:
+            core.CONFIG = old
+            shutil.rmtree(d)
+
+    def test_monitor_cpu_estimate_weighs_the_audio_interval(self):
+        import json
+        import pcopt_settings as cs
+        cfg = json.loads(json.dumps(CFG))
+        cfg["monitor"].update(interval_s=10, interval_s_by_profile={"audio": 2})
+        times = {"normal": 3600, "audio": 3600}
+        self.assertAlmostEqual(cs.monitor_samples(cfg, times), (1 / 10 + 1 / 2) / 2)
+        faster = json.loads(json.dumps(cfg))
+        faster["monitor"]["interval_s_by_profile"]["audio"] = 1
+        self.assertGreater(cs.monitor_samples(faster, times), cs.monitor_samples(cfg, times))
+        self.assertAlmostEqual(cs.monitor_samples(cfg, {}), 1 / 10)
+
+
+class ConfigChecks(unittest.TestCase):
+    def check(self, **kw):
+        import json
+        cfg = json.loads(json.dumps(CFG))
+        for path, v in kw.items():
+            node = cfg
+            keys = path.split("__")
+            for k in keys[:-1]:
+                node = node[k]
+            node[keys[-1]] = v
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(cfg, f)
+        try:
+            return core.load_config(f.name)
+        finally:
+            os.remove(f.name)
+
+    def test_numbers_are_bounded_like_the_monitor(self):
+        for kw in ({"poll_s": 0}, {"poll_s": -1}, {"poll_s": "2"}, {"hold_s": True},
+                   {"monitor__keep_days": 120}, {"monitor__interval_s": 0},
+                   {"monitor__interval_s_by_profile": {"audio": 0}}, {"alerts__every_min": -5}):
+            with self.assertRaises(ValueError, msg=kw):
+                self.check(**kw)
+        self.assertEqual(self.check(poll_s=0.5)["poll_s"], 0.5)
+
+    def test_profiles_and_plans_are_checked(self):
+        import json
+        with self.assertRaises(ValueError):
+            self.check(profiles=dict(CFG["profiles"], **{"Bad Name": CFG["profiles"]["normal"]}))
+        bad = json.loads(json.dumps(CFG["profiles"]))
+        bad["normal"]["plan"] = "balanced"
+        with self.assertRaises(ValueError):
+            self.check(profiles=bad)
+
+    def test_agent_logs_what_changed(self):
+        import json
+        import pcopt_agent as ag
+        new = json.loads(json.dumps(CFG))
+        new["monitor"]["min_ws_mb"] = 500
+        new["profiles"]["audio"]["plan"] = "381b4222-f694-41f0-9685-ff5bb260df2e"
+        new["notes"] = {"done": ["free text"]}
+        ch = ag.config_changes(CFG, new)
+        self.assertEqual([k for k, _, _ in ch], ["monitor.min_ws_mb", "profiles.audio.plan"])
+        self.assertEqual(ch[0][1:], [300, 500])
+
+    def test_report_flags_monitor_changes_in_the_period(self):
+        import json
+        import pcopt_report as rep
+        d = tempfile.mkdtemp()
+        old = rep.SETTINGS_LOG
+        try:
+            rep.SETTINGS_LOG = os.path.join(d, "settings.jsonl")
+            with open(rep.SETTINGS_LOG, "w", encoding="utf-8") as f:
+                for ts, ch in (("2026-12-01 10:00:00", [["monitor.min_ws_mb", 300, 500]]),
+                               ("2026-12-02 10:00:00", [["hold_s", 60, 30], ["monitor.keep_days", 14, 7]]),
+                               ("2026-12-05 10:00:00", [["monitor.interval_s", 10, 5]])):
+                    f.write(json.dumps({"ts": ts, "changes": ch}) + "\n")
+            self.assertEqual(rep.monitor_changes("2026-12-01", "2026-12-03"),
+                             [("2026-12-01 10:00:00", "min_ws_mb 300 → 500")])
+        finally:
+            rep.SETTINGS_LOG = old
+            shutil.rmtree(d)
 
 
 class HealthAndExport(unittest.TestCase):
@@ -301,6 +412,8 @@ class CalmApps(unittest.TestCase):
         self.assertEqual(self.c.step(self.cfg, "normal", procs[1:]), 0)    # pid 1 ended: only 2 restored
         self.assertEqual(self.log[2:], [(2, False)])
         self.assertEqual(core.read_json(self.calm.FILE)["pids"], {})
+        self.assertEqual(self.c.take_period(), ["chrome.exe", "code.exe"])  # for the transition log, even if
+        self.assertEqual(self.c.take_period(), [])                          # chrome ended before the switch
 
     def test_restart_puts_back_what_was_left(self):
         self.c.step(self.cfg, "game", [(1, "chrome.exe")])

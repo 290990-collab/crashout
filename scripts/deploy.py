@@ -31,7 +31,7 @@ def main() -> int:
         print("tests failed: nothing copied")
         return 1
     print(t.stderr.strip().splitlines()[-1])
-    files = glob.glob(os.path.join(SRC, "*.py")) + [os.path.join(SRC, "pcopt.cmd")] + \
+    files = glob.glob(os.path.join(SRC, "*.py")) + [os.path.join(SRC, "pcopt.cmd"), os.path.join(SRC, "config.example.json")] + \
         glob.glob(os.path.join(SRC, "assets", "*"))
     changed = []
     for f in files:

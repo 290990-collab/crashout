@@ -132,10 +132,10 @@ class CpuWatch:
 
 
 def monitor_cpu_logged():
-    """The monitor's own CPU (% of one core) from the newest day summary: it runs as SYSTEM, so this user cannot
-    read its process times directly."""
+    """(the monitor's own CPU in % of one core, {profile: seconds}) from the newest day summary: it runs as SYSTEM,
+    so this user cannot read its process times directly. (None, {}) without a summary."""
     if not os.path.isdir(rep.CACHE):
-        return None
+        return None, {}
     for fn in sorted(os.listdir(rep.CACHE), reverse=True):
         c = rep._cache_read(fn[:10]) if fn.endswith(".json.gz") else None
         if not c:
@@ -143,8 +143,19 @@ def monitor_cpu_logged():
         res = c[1].result()
         t = sum(r["time_s"] for r in res.values())
         cpu = sum(r["procs"].get("pcoptmonitor.exe", {}).get("cpu_avg", 0) * r["time_s"] for r in res.values())
-        return cpu / t if t else None
-    return None
+        return (cpu / t if t else None), {p: r["time_s"] for p, r in res.items()}
+    return None, {}
+
+
+def monitor_samples(cfg, times) -> float:
+    """Samples per second the monitor takes with cfg, averaged over the time spent in each profile (`times`, from
+    monitor_cpu_logged): its CPU grows with this, so the ratio of two configs scales the measured CPU."""
+    base = get(cfg, ("monitor", "interval_s")) or 10
+    by = (cfg.get("monitor", {}).get("interval_s_by_profile") or {})
+    total = sum(times.values())
+    if not total:
+        return 1 / base
+    return sum(t / (by.get(p) or base) for p, t in times.items()) / total
 
 
 def _pid_of(exe):

@@ -17,16 +17,55 @@ NO_WINDOW = 0x08000000
 GUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
+# number bounds: (path, low, high, required). The monitor (PcOptMonitor.cs) checks its "monitor" values with the
+# same bounds, so a config the console saves is never one the monitor would reject.
+BOUNDS = [
+    (("poll_s",), 0.5, 60, True),
+    (("hold_s",), 0, 86400, True),
+    (("away_after_s",), 10, 86400, True),
+    (("monitor", "interval_s"), 1, 600, True),
+    (("monitor", "min_cpu_core_pct"), 0, 10000, True),
+    (("monitor", "min_io_kbs"), 0, 1e7, True),
+    (("monitor", "min_ws_mb"), 0, 1e7, False),
+    (("monitor", "keep_days"), 1, 90, True),
+    (("monitor", "full_every_min"), 0, 1440, False),
+    (("alerts", "every_min"), 0, 10080, False),
+    (("report", "keep_summary_days"), 1, 3650, False),
+]
+PROFILE_RE = re.compile(r"^[a-z_]{1,20}$")  # the monitor writes profile names into its CSV: same pattern there
+
+
+def _num(v, where: str, lo: float, hi: float) -> None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ValueError(f"config: {where}={v!r} must be a number from {lo:g} to {hi:g}")
+
+
 def load_config(path: str = CONFIG) -> dict:
+    """Reads and validates config.json; any problem raises ValueError / KeyError with what is wrong."""
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
     names = set(cfg["profiles"])
+    for p, prof in cfg["profiles"].items():
+        if not PROFILE_RE.match(p):
+            raise ValueError(f"config: profile name {p!r} must be 1-20 lower-case letters or _")
+        if not GUID_RE.fullmatch(str(prof.get("plan", ""))):
+            raise ValueError(f"config: plan of {p!r} is not a power plan GUID")
+        _num(prof.get("priority"), f"profiles.{p}.priority", -1000, 1000)
     for key in ("default_profile", "away_profile"):
         if cfg[key] not in names:
             raise ValueError(f"config: {key}={cfg[key]!r} is not a profile")
     for r in cfg["rules"]:
         if r["profile"] not in names:
             raise ValueError(f"config: rule for unknown profile {r['profile']!r}")
+    for keys, lo, hi, required in BOUNDS:
+        v = cfg
+        for k in keys:
+            v = v.get(k) if isinstance(v, dict) else None
+        if v is None and not required:
+            continue
+        _num(v, ".".join(keys), lo, hi)
+    for p, v in (cfg.get("monitor", {}).get("interval_s_by_profile") or {}).items():
+        _num(v, f"monitor.interval_s_by_profile.{p}", 1, 600)
     return cfg
 
 
