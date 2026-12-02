@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+# runtime files of an installed copy (state, logs, exports) and the personal config
+crashout/config.json
+crashout/state.json
+crashout/override.json
+crashout/alerts.json
+crashout/calm.json
+crashout/learned.json
+crashout/inventory.json
+crashout/logs/
+crashout/export/
+crashout/inventory_seen.json
+crashout/*.bak
+crashout/*.new
+crashout/*.tmp
+# personal benchmark of a local model setup, not part of CRASHOUT
+tools/
