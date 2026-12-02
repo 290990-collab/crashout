@@ -25,64 +25,34 @@ It is made of three parts:
 | What | Notes |
 |---|---|
 | Windows 10 or 11, 64 bit | Uses Win32 APIs, power plans and the Task Scheduler |
-| Python 3.10 or newer | `python` and `pythonw` on the PATH |
-| [rich](https://pypi.org/project/rich/) | The only Python package needed (`pip install -r requirements.txt`) |
+| Python 3.10 or newer | From [python.org](https://www.python.org/downloads/) with "Add to PATH", or any Python on the PATH |
+| [rich](https://pypi.org/project/rich/) | The only Python package needed; the installer adds it |
 | .NET Framework 4 | Already part of Windows; its `csc.exe` compiles the monitor |
-| Administrator rights | Only to install the monitor and the optional services script |
+| Administrator rights | Once, during the install, for the monitor and the scheduled tasks |
 | HWiNFO (optional) | With "Shared Memory Support" on, temperatures and watts appear in the Health tab |
 | Tailscale (optional) | If installed, the Health tab shows how each device is connected |
 
 ## Installation
 
-> [!IMPORTANT]
-> The install folder is fixed: `C:\Tools\pc-opt\pcopt`. The monitor and the scripts look for the agent's files there.
-
-1. Clone the repository and install the dependency.
+1. Download the repository (Code > Download ZIP, then extract it) or clone it.
+2. Open PowerShell in that folder and run:
 
    ```powershell
-   git clone https://github.com/290990-collab/crashout.git
-   cd crashout
-   pip install -r requirements.txt
+   powershell -ExecutionPolicy Bypass -File install.ps1
    ```
 
-2. Copy the code to the install folder. The script runs the tests first and copies nothing if they fail.
+3. Accept the administrator prompt. When the script ends, open CRASHOUT with the icon on the desktop.
 
-   ```powershell
-   python scripts\deploy.py
-   ```
+The script checks Python, installs `rich`, runs the tests, copies the program to `C:\Tools\pc-opt\pcopt`, creates your `config.json` from the example, compiles and starts the monitor, schedules the agent at logon and adds the desktop icon. Only the monitor and the scheduled tasks need administrator rights; the agent itself runs with your normal rights.
 
-3. Create your configuration from the example.
-
-   ```powershell
-   Copy-Item crashout\config.example.json C:\Tools\pc-opt\pcopt\config.json
-   ```
-
-4. From an **elevated** PowerShell, install the monitor. It is compiled on your PC from the source in this repository.
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File scripts\monitor_installa.ps1
-   ```
-
-5. From the same elevated PowerShell, register the agent so it starts at every logon with normal user rights.
-
-   ```powershell
-   $py = (Get-Command pythonw.exe).Source
-   $a = New-ScheduledTaskAction -Execute $py -Argument '-B "C:\Tools\pc-opt\pcopt\pcopt_agent.py"' -WorkingDirectory 'C:\Tools\pc-opt\pcopt'
-   $t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-   $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
-   $s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-   Register-ScheduledTask -TaskName PcOptAgent -Action $a -Trigger $t -Principal $p -Settings $s
-   Start-ScheduledTask -TaskName PcOptAgent
-   ```
-
-6. Open the console with `C:\Tools\pc-opt\pcopt\pcopt.cmd`. A desktop shortcut to it works fine; the icon is in `assets\crashout-face.ico`.
+To update, download the new version and run `install.ps1` again: your config and your data are kept.
 
 > [!NOTE]
 > The example config uses the standard High performance plan for Audio and Game and Balanced for the rest. Some PCs only have Balanced: in that case CRASHOUT falls back to it and tells you once. Choose the plans you want in the Profiles tab with `P`.
 
 ### Optional: audio services on demand
 
-Many audio plugins install licensing and helper services that run all day. `scripts\servizi_audio.ps1` (run as administrator) sets the known ones to Manual, saves their original start type, and lets the monitor start them only while the Audio profile or their app is running. `-Restore` puts everything back as it was. Edit the `$defaults` list in the script for the services you have.
+Many audio plugins install licensing and helper services that run all day. With `install.ps1 -AudioServices` the known ones are set to Manual (their original start type is saved), and the monitor starts them only while the Audio profile or their app is running. The list is `$defaults` in `scripts\servizi_audio.ps1`; the uninstaller puts the original start types back.
 
 ## Manual
 
@@ -170,11 +140,8 @@ python C:\Tools\pc-opt\pcopt\pcopt_report.py 7
 ### Uninstall
 
 ```powershell
-# elevated PowerShell
-Unregister-ScheduledTask -TaskName PcOptAgent -Confirm:$false
-powershell -ExecutionPolicy Bypass -File scripts\servizi_audio.ps1 -Restore   # only if you used it
-powershell -ExecutionPolicy Bypass -File scripts\monitor_rimuovi.ps1
-Remove-Item C:\Tools\pc-opt\pcopt, C:\ProgramData\PcOpt -Recurse
+powershell -ExecutionPolicy Bypass -File uninstall.ps1               # keeps config, logs and monitor data
+powershell -ExecutionPolicy Bypass -File uninstall.ps1 -DeleteData   # removes everything
 ```
 
 ## Development
@@ -182,7 +149,7 @@ Remove-Item C:\Tools\pc-opt\pcopt, C:\ProgramData\PcOpt -Recurse
 | Command | What it does |
 |---|---|
 | `python -m unittest test_pcopt` (inside `crashout`) | Runs the tests, against `config.example.json` |
-| `python scripts\deploy.py` | Tests, then copies the changed code to the install folder and restarts the agent |
+| `python scripts\deploy.py` | Tests, then copies the changed code to the install folder and restarts the agent (no administrator rights; `install.ps1` uses it too) |
 | `python crashout\assets\icon_gen.py preview.png icon.ico` | Rebuilds the pixel art icon |
 
-If `monitor\PcOptMonitor.cs` changed, `deploy.py` tells you to run `monitor_installa.ps1` again as administrator.
+If `monitor\PcOptMonitor.cs` changed, `deploy.py` says so: run `install.ps1` again to compile and restart the monitor.
