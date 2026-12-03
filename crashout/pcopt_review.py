@@ -93,7 +93,7 @@ class Review:
                      Text(pr.clean(adm.describe(e["action"]))) + th.dim(f"   was {pr.clean(e.get('old'))}")
                      for j, e in enumerate(items[:VISIBLE])]
             return th.section("Undo an administrator action", Group(
-                *lines, Text(""), th.dim("Enter puts the previous value back (one Windows prompt)   Esc cancel")))
+                Text(""), th.dim("the previous value goes back after one Windows prompt"), Text(""), *lines))
         got = adm.done(self.done_path)[:8]
         if not got:
             return Text("")
@@ -106,7 +106,7 @@ class Review:
                          (th.dim(f"   was {pr.clean(e.get('old'))}") if "old" in e else Text("")) +
                          (Text("   undo failed: " + pr.clean(e["undo_error"])[:80], style=th.BAD)
                           if e.get("undo_error") else Text("")))
-        return th.section("Administrator actions", Group(*lines, *([th.dim("Z undoes one")] if self.undoable() else [])))
+        return th.section("Administrator actions", Group(*lines))
 
     # ---- view ----
     def view(self, saved, cw=100):
@@ -144,7 +144,9 @@ class Review:
             lines.append(self._row(rows[j], j == self.cur, errors))
         if lo + VISIBLE < len(rows):
             lines.append(th.dim(f"   … {len(rows) - lo - VISIBLE} rows below"))
-        parts = [th.section("AI proposal", Group(*lines)), self._detail(rows[self.cur], errors)]
+        parts = [th.section("AI proposal", Group(*lines))]
+        if rows[self.cur][0] == "item":  # a group has no detail: its count is on its row
+            parts.append(self._detail(rows[self.cur], errors))
         return Group(*parts)
 
     def _mark(self, i):
@@ -159,7 +161,9 @@ class Review:
             idx = [i for i in row[2] if self.selectable(i)]
             on = sum(1 for i in idx if self.p["selected"][i])
             box = "   " if not idx else "[x]" if on == len(idx) else "[ ]" if not on else "[-]"
-            return arrow + Text(f"{box} {pr.clean(row[1])[:80]}", style=f"bold {th.FG}") + th.dim(f"   {on} of {len(idx)}" if idx else "")
+            note = (f"   {on} of {len(idx)}" if idx else
+                    "   shown only, never applied" if row[1] == "Suggestions" else "   not applied")
+            return arrow + Text(f"{box} {pr.clean(row[1])[:80]}", style=f"bold {th.FG}") + th.dim(note)
         i = row[1]
         c = self.p["changes"][i]
         t = arrow + Text(f"    {self._mark(i)} ") + Text(pr.describe(c)[:200])
@@ -171,7 +175,7 @@ class Review:
 
     def _detail(self, row, errors):
         if row[0] == "group":
-            return th.section("Group", th.dim("Space selects or clears the whole group"))
+            return Text("")  # the group's count is on its row; Space for the whole group is with the keys
         i = row[1]
         c = self.p["changes"][i]
         out = [Text(pr.describe(c)), Text("")]

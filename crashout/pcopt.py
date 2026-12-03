@@ -461,27 +461,49 @@ def tab_bar(cur, cw):
     return t, spans
 
 
-KEYS = {"Overview": [[("1-5", "force a profile"), ("A", "auto")], [("↑↓", "scroll")],
-                     [("Settings ▸ Actions", "act / observe")]],
-        "Health": [[("R", "check again")], [("I", "mark changes seen")], [("A", "update audio services")],
-                   [("↑↓", "scroll")]],
-        "Profiles": [[("↑↓", "select"), ("1-5", "force a profile"), ("A", "auto")],
-                     [("P", "plan"), ("N", "add app"), ("X", "remove")], [("C", "calm"), ("L", "calm apps")],
-                     [("G", "signals"), ("+", "new profile"), ("Del", "remove profile")],
-                     [("S", "save"), ("U", "undo")]],
-        "History": [[("↑↓", "scroll")]],
-        "Report": [[("1 7 T M Y", "period")], [("E", "export for AI (then the AI tab)")], [("↑↓", "scroll")]],
-        "AI": [[("↑↓ PgUp PgDn", "select"), ("Space", "toggle"), ("A", "all / none")],
-               [("S", "apply selected"), ("D", "discard")], [("I", "paste from clipboard"), ("Z", "undo admin")]],
-        "Settings": [[("↑↓", "select"), ("+ −", "change")], [("S", "save"), ("U", "undo")]]}
+KEYS = {"Overview": [("1-5", "force a profile"), ("A", "automatic"), ("↑↓", "scroll")],
+        "Health": [("R", "check again"), ("I", "mark changes seen"), ("A", "update audio services"),
+                   ("↑↓", "scroll")],
+        "Profiles": [("↑↓", "select"), ("1-5", "force a profile"), ("A", "automatic"), ("P", "power plan"),
+                     ("N", "add app"), ("X", "remove app"), ("C", "calm on / off"), ("L", "calm apps"),
+                     ("G", "signals"), ("+", "new profile"), ("Del", "remove profile"), None,  # None: next column
+                     ("S", "save"), ("U", "undo")],
+        "History": [("↑↓", "scroll")],
+        "Report": [("1 7 T M Y", "period"), ("E", "export for AI"), ("↑↓", "scroll")],
+        "AI": [("↑↓", "select"), ("PgUp PgDn", "page"), ("Space", "toggle"), ("A", "all / none"),
+               ("S", "apply selected"), ("D", "discard"), ("I", "paste from clipboard"), ("Z", "undo admin action")],
+        "Settings": [("↑↓", "select"), ("+ −", "change"), ("S", "save"), ("U", "undo")],
+        # the views opened inside a tab show their own keys, not the tab's
+        "prompt": [("a-z _", "type"), ("Backspace", "delete"), ("Enter", "create"), ("Esc", "cancel")],
+        "undo": [("↑↓", "select"), ("Enter", "put the previous value back"), ("Esc", "cancel")]}
 EDIT_TABS = ("Profiles", "Settings")  # ↑↓ select there instead of scrolling
 REPORT_DAYS = {k: d for k, d, _ in PERIODS}
 
 
-def footer(name, more="", audio_pending=False, width=108):
-    """The keys of the tab, in an aligned grid (more: unused, the scroll position sits on the line above)."""
-    groups = [g for g in KEYS[name] if audio_pending or not (name == "Health" and g[0][0] == "A")]
-    return th.keys_grid(groups, width)
+def footer_items(name, audio_pending=False, editor=None, review=None):
+    """The keys of what is on screen: the tab's, or those of a list, prompt or undo list open in it."""
+    if editor is not None and name in EDIT_TABS and editor.prompt:
+        return KEYS["prompt"]
+    if editor is not None and name in EDIT_TABS and editor.picker:
+        return [("↑↓", "select"), ("Enter", editor.picker_enter), ("Esc", "close")]
+    if review is not None and name == "AI" and review.undoing is not None:
+        return KEYS["undo"]
+    return [x for x in KEYS[name] if audio_pending or not (name == "Health" and x[0] == "A")]
+
+
+def footer(name, more="", audio_pending=False, width=108, editor=None, review=None):
+    """footer_items in an aligned grid (more: unused, the scroll position sits on the line above)."""
+    return th.keys_grid(footer_items(name, audio_pending, editor, review), width)
+
+
+MSG_S = 15  # seconds a message stays on its line
+
+
+def message_line(msg, pad=""):
+    """The last message, under the keys and apart from them: a marker in the accent colour, then the text."""
+    if not msg:
+        return Text("")
+    return Text(pad) + Text("› ", style=f"bold {th.ACCENT}") + Text(msg, style=th.FG)
 
 
 # ---------------- title ----------------
@@ -553,6 +575,7 @@ def main():
     g_c, cons_c = Cached(gpu, 5), Cached(rep.last_minute, 10)
     dsk_c, ts_c = Cached(disks, 30), Cached(tailscale, 30)
     tab, offsets, msg = 0, [0] * len(TABS), ""
+    msg_was, msg_at = "", 0.0
     report = (None, 7)
     # Without VT mode rich falls back to the legacy Win32 renderer in conhost: 16 colours and a visible
     # repaint of every segment on each refresh (the screen "ticks" once a second).
@@ -616,15 +639,18 @@ def main():
             head = logo(cw, h)
             bar_row = len(head.split()) + 2  # blank line, title, blank line, tab bar
             pending = bool(audio.get("new") or audio.get("missing"))
-            foot = footer(name, "", pending, cw)
+            foot = footer(name, "", pending, cw, editor, review)
             foot_h = len(console.render_lines(foot, console.options.update(width=cw), pad=False))
-            # rows: title block, tab bar, rule, [tab], rule with the scroll position, keys, message
-            view_h = max(h - bar_row - 4 - foot_h, 3)
+            if msg != msg_was:  # a message stays MSG_S seconds, then the line is empty again
+                msg_was, msg_at = msg, time.monotonic()
+            shown = msg if msg and time.monotonic() - msg_at < MSG_S else ""
+            # rows: title block, tab bar, rule, [tab], rule with the scroll position, keys, blank, message
+            view_h = max(h - bar_row - 5 - foot_h, 3)
             offsets[tab] = min(offsets[tab], max(len(lines) - view_h, 0))
             off = offsets[tab]
             more = f"{off + 1}-{min(off + view_h, len(lines))} of {len(lines)}" if len(lines) > view_h else ""
             bar_text, spans = tab_bar(tab, cw)
-            frame = (w, h, tab, off, more, msg, pending,
+            frame = (w, h, tab, off, more, shown, pending, tuple(footer_items(name, pending, editor, review)),
                      tuple(tuple((s.text, str(s.style)) for s in ln) for ln in lines[off:off + view_h]))
             if frame != last_frame:  # redraw only when something on screen changed
                 last_frame = frame
@@ -636,7 +662,8 @@ def main():
                 vis = lines[off:off + view_h]
                 live.update(Group(Padding(head, (1, 0, 1, margin)), Text(pad) + bar_text, top,
                                   Lines(vis + [[]] * (view_h - len(vis)), margin), bottom,
-                                  Padding(foot, (0, 0, 0, margin)), Text(pad + msg, style=th.FG)), refresh=True)
+                                  Padding(foot, (0, 0, 0, margin)), Text(""), message_line(shown, pad)),
+                            refresh=True)
             end = time.monotonic() + 1.0
             while time.monotonic() < end:
                 evs = inp.events(int(max(end - time.monotonic(), 0) * 1000))
@@ -654,6 +681,8 @@ def main():
                                                                 health, inv_c, audio, pending, report, offsets, view_h)
                     except Exception as e:  # noqa: BLE001
                         quit_, msg = False, f"{type(e).__name__}: {e}"
+                    if msg:
+                        msg_was = None  # the same message again (S twice) shows for its full time again
                     cfg = editor.saved
                     if quit_:
                         return
@@ -662,8 +691,9 @@ def main():
 
 def on_key(k, name, tab, msg, cfg, order, plans, editor, review, health, inv_c, audio, pending, report, offsets,
            view_h):
-    """One key on tab `name`; returns (quit, message, tab, inv_c, report)."""
-    used = False
+    """One key on tab `name`; returns (quit, message, tab, inv_c, report). The message is the one of this key
+    ("" for a key that says nothing: the previous message is not shown again)."""
+    used, msg = False, ""
     if name == "AI" and (review.undoing is not None or k not in ("left", "right", "tab", "q", "esc")):
         used, m = review.key(k, editor)  # Esc in the undo list cancels it, elsewhere it quits
         msg = m or msg

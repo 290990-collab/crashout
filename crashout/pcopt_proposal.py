@@ -246,7 +246,7 @@ def group_of(cfg: dict, c: dict, labels: dict | None = None) -> str:
         lab = (labels or {}).get(p) or cfg["profiles"].get(p, {}).get("label")
         return f"Profile {lab if isinstance(lab, str) else p}"
     return {"set_signal": "Signals", "calm_app": "Calm", "set_setting": "Settings",
-            "note": "Suggestions (shown, never applied)", "admin": "Needs administrator"}.get(op, "Not understood")
+            "note": "Suggestions", "admin": "Needs administrator"}.get(op, "Not understood")
 
 
 def clean(s, keep_lines=False) -> str:

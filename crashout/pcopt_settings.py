@@ -22,7 +22,7 @@ SUMMARY_KB = 10               # one gzipped day summary in logs/report_cache
 
 # (path in config.json, label, unit, choices) - values outside the choices are kept and shown as they are
 FIELDS = [
-    (("mode",), "Actions on the PC (observe: none)", "", ["observe", "act"]),
+    (("mode",), "Actions on the PC", "", ["observe", "act"]),
     (("poll_s",), "Agent checks every", "s", [1, 2, 3, 5, 10, 15, 30]),
     (("hold_s",), "Keep profile after app closes", "s", [0, 10, 30, 60, 120, 300, 600]),
     (("away_after_s",), "Server profile after idle", "min", [60, 300, 600, 900, 1800, 3600, 7200]),

@@ -158,6 +158,8 @@ class Editor:
         self.outside = False      # config.json changed outside while there were unsaved changes
         self.sel = {"Settings": 0, "Profiles": 0}
         self.picker = None        # (title, items, index, on_pick) while choosing from a list
+        self.picker_legend = ""   # what the marks in the open list mean (one dim line under its title)
+        self.picker_enter = "choose"  # what Enter does in it (shown with the keys)
         self.prompt = None        # (title, text, on_done) while typing a name
         self.cpu = cs.CpuWatch()
         self.cpu.read()
@@ -219,19 +221,26 @@ class Editor:
         for i, v in enumerate(items or [th.dim("none")]):
             t.add_row(th.dim(label) if i == 0 else "", v)
 
+    def _open(self, title, items, i, on_pick, enter="choose", legend=""):
+        """Opens a list: title, items, cursor, what Enter does with the item; the keys go to the footer."""
+        self.picker, self.picker_enter, self.picker_legend = (title, items, i, on_pick), enter, legend
+
     def picker_view(self, cw=100):
         title, items, i, _ = self.picker
-        c = th.Cols(cw, [5, 95])
-        t = c.table("left", "left")
+        rows = []
         for j, it in enumerate(items):
-            t.add_row(Text("▸" if j == i else " ", style=th.ACCENT), Text(it, style=f"bold {th.FG}" if j == i else th.FG))
-        body = Group(t if items else th.dim("nothing to choose"), Text(""), th.dim("Enter choose   Esc cancel"))
-        return th.section(title, body)
+            row = Text()
+            row.append("▸ " if j == i else "  ", style=th.ACCENT)
+            row.append(it, style=f"bold {th.FG}" if j == i else th.FG)
+            rows.append(row)
+        t = Group(*rows)
+        head = [th.dim(self.picker_legend), Text("")] if self.picker_legend else []
+        return th.section(title, Group(Text(""), *head, t if items else th.dim("nothing to choose")))
 
     def prompt_view(self, cw=100):
         title, text, _ = self.prompt
-        body = Group(Text("> ") + Text(text, style=f"bold {th.FG}") + Text("_", style=th.ACCENT), Text(""),
-                     th.dim("letters and _ (space = _), at most 20   Backspace delete   Enter create   Esc cancel"))
+        body = Group(Text(""), th.dim("lower-case letters and _ (a space becomes _), at most 20"), Text(""),
+                     Text("> ") + Text(text, style=f"bold {th.FG}") + Text("_", style=th.ACCENT))
         return th.section(title, body)
 
     def _reorder(self, select=None):
@@ -342,11 +351,11 @@ class Editor:
         sig = [s for s, q in learn.signal_map(self.draft).items() if q == p]
         if sig:
             t.add_row("", "")
-            self._rows(t, "Learns apps", [Text(learn.WHY[s]) + th.dim(f"   {s}") for s in sig])
+            self._rows(t, "Learns apps", [Text(learn.WHY[s]) for s in sig])
         lv = [s for s, q in live.targets(self.draft).items() if q == p]
         if lv:
             t.add_row("", "")
-            self._rows(t, "Starts while", [Text(live.WHY[s]) + th.dim(f"   {s}") for s in lv])
+            self._rows(t, "Starts while", [Text(live.WHY[s]) for s in lv])
         hours = [(", ".join(r.get("hours") or ["all day"]) + ("   " + " ".join(r["days"]) if r.get("days") else ""))
                  + ("   with its apps" if r.get("prefix") or r.get("path") else "")
                  for r in self.draft["rules"] if r["profile"] == p and (r.get("hours") or r.get("days"))]
@@ -357,8 +366,7 @@ class Editor:
         if mine is not None:
             t.add_row("", "")
             gone = set((self.audio() or {}).get("missing", []))
-            self._rows(t, "Services", [Text(n) + (Text("   not installed", style=th.WARN) if n in gone else
-                                                  th.dim("   with its app") if not tied else Text(""))
+            self._rows(t, "Services", [Text(n) + (Text("   not installed", style=th.WARN) if n in gone else Text(""))
                                        for n, tied in mine] or [th.dim("always running")])
         t.add_row("", "")
         if prof.get("calm"):
@@ -441,8 +449,9 @@ class Editor:
                 return True, f"{prof['label']}: {plans[nxt] if nxt else 'plan not changed'} (S to save)"
             if k == "n":
                 taken = {x for r in self.draft["rules"] for x in r.get("prefix", [])}
-                self.picker = (f"Add an open app to {self.draft['profiles'][p]['label']}",
-                               [a for a in window_apps() if a not in taken], 0, lambda a: self._add(p, a))
+                self._open(f"Add an open app to {self.draft['profiles'][p]['label']}",
+                           [a for a in window_apps() if a not in taken], 0, lambda a: self._add(p, a), "add",
+                           "apps with a window open now")
                 return True, ""
             if k == "c":
                 prof = self.draft["profiles"][p]
@@ -470,8 +479,8 @@ class Editor:
                 never = self.draft.get("learn", {}).get("never", [])
                 trig += [x + LEARNED for x, a in (core.read_json(learn.FILE) or {}).get("apps", {}).items()
                          if learn.profile_of(self.draft, a) == p and x not in never]
-                self.picker = (f"Remove an app from {self.draft['profiles'][p]['label']}", trig, 0,
-                               lambda a: self._remove(p, a))
+                self._open(f"Remove an app from {self.draft['profiles'][p]['label']}", trig, 0,
+                           lambda a: self._remove(p, a), "remove")
                 return True, ""
         return False, ""
 
@@ -497,9 +506,9 @@ class Editor:
         manual, auto, never = self._calm_lists()
         mark = lambda a: "+ " if a in manual else "− " if a in never else "a " if a in auto else "  "  # noqa: E731
         names = sorted(set(manual) | set(auto) | set(never) | set(extra))
-        self.picker = ("Calm apps   + always   − never   a from usage",
-                       [mark(a) + a for a in names], min(i, max(len(names) - 1, 0)),
-                       lambda item: self._calm_toggle(item, names, extra))
+        self._open("Calm apps", [mark(a) + a for a in names], min(i, max(len(names) - 1, 0)),
+                   lambda item: self._calm_toggle(item, names, extra), "always / never / not calmed",
+                   "+ always calmed   − never calmed   a chosen from usage   (no mark: not calmed)")
 
     def _calm_toggle(self, item, names, extra):
         """Enter: (none / from usage) -> always -> never -> none; the list stays open."""
@@ -515,7 +524,7 @@ class Editor:
         else:
             cur.append(exe)
             msg = f"{exe}: always calmed"
-        self._calm_picker(names.index(exe), extra)
+        self._calm_picker(names.index(exe), names)  # every app stays in the list, also one not open now
         return msg + " (S to save)"
 
     def _signals(self):
@@ -529,9 +538,9 @@ class Editor:
         return self.draft["profiles"][t]["label"] if t else "off"
 
     def _signal_picker(self, i):
-        self.picker = ("Signals   learned: an app goes to the profile   live: while it holds   Enter: next",
-                       [("learn " if s in core.SIGNALS else "live  ") + f"{why}  →  {self._target(t)}"
-                        for s, why, t in self._signals()], i, self._signal_next)
+        self._open("Signals", [("learn " if s in core.SIGNALS else "live  ") + f"{why}  →  {self._target(t)}"
+                               for s, why, t in self._signals()], i, self._signal_next, "next profile",
+                   "learn: an app doing it is learned into the profile    live: the profile holds while it lasts")
 
     def _signal_next(self, item):
         """Enter: the signal goes to the next profile (by priority), then (live signals) stay, then off, then the

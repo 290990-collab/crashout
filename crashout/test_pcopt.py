@@ -1609,7 +1609,7 @@ class ProposalReview(ProposalBase):
         self.assertIn("core Windows service", text)                    # refused admin action, not selectable
         rows = r.rows(e.saved)
         self.assertEqual([x[1] for x in rows if x[0] == "group"],
-                         ["Profile Streaming", "Calm", "Suggestions (shown, never applied)", "Needs administrator"])
+                         ["Profile Streaming", "Calm", "Suggestions", "Needs administrator"])
         r.cur = rows.index(("group", "Calm", [2]))
         r.key(" ", e)                                                  # the Calm group off
         self.assertEqual(r.p["selected"][:3], [True, True, False])
@@ -2167,3 +2167,69 @@ class EveryKey(ProposalBase):
         self.assertEqual(str(t.get_style_at_offset(con, 0).color.name).lower(), th.ACCENT)
         self.assertNotEqual(str(t.get_style_at_offset(con, at).color and t.get_style_at_offset(con, at).color.name),
                             th.ACCENT)
+
+
+class DesignPass(ProposalBase):
+    """The user's design review (2026-12-03): lists, their keys, the message line, the key grid."""
+    def editor(self):
+        import pcopt_edit as ed
+        cfg = core.load_config(core.CONFIG)
+        return ed.Editor(cfg, sorted(cfg["profiles"], key=lambda p: -cfg["profiles"][p]["priority"]))
+
+    def test_calm_list_keeps_an_app_through_the_whole_cycle(self):
+        import pcopt_edit as ed
+        old = ed.window_apps
+        ed.window_apps = lambda: []                                       # chrome.exe is not open now
+        try:
+            e = self.editor()
+            e.key("l", "Profiles", {})
+            i = next(j for j, x in enumerate(e.picker[1]) if x.endswith("chrome.exe"))
+            seen = []
+            for _ in range(4):                                            # always -> never -> none -> always
+                e.picker = (e.picker[0], e.picker[1], i, e.picker[3])
+                e.key("enter", "Profiles", {})
+                seen.append(next(x for x in e.picker[1] if x.endswith("chrome.exe"))[:2])
+            self.assertEqual(seen, ["− ", "  ", "+ ", "− "])
+        finally:
+            ed.window_apps = old
+
+    def test_an_open_list_shows_its_own_keys_and_a_short_title(self):
+        import io
+        from rich.console import Console
+        import pcopt as ui
+        e = self.editor()
+        self.assertIn(("P", "power plan"), ui.footer_items("Profiles", editor=e))
+        e.key("g", "Profiles", {})
+        self.assertEqual(ui.footer_items("Profiles", editor=e), [("↑↓", "select"), ("Enter", "next profile"),
+                                                               ("Esc", "close")])
+        out = io.StringIO()
+        Console(file=out, width=110, color_system=None).print(e.picker_view(100))
+        lines = out.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith("SIGNALS ─"))                 # the title alone on its line
+        self.assertEqual(lines[1].strip(), "")                            # then a blank line
+        e.key("esc", "Profiles", {})
+        e.key("+", "Profiles", {})
+        self.assertEqual(ui.footer_items("Profiles", editor=e), ui.KEYS["prompt"])
+
+    def test_key_grid_lines_up_and_message_stands_apart(self):
+        import io
+        from rich.console import Console
+        import pcopt as ui
+        import pcopt_theme as th
+        out = io.StringIO()
+        Console(file=out, width=108, color_system=None).print(th.keys_grid(ui.KEYS["Profiles"], 100))
+        rows = out.getvalue().splitlines()
+        ks = ui.KEYS["Profiles"]
+        self.assertEqual(len(rows), 4)
+        start = 0
+        for col in ([0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13]):
+            items = [ks[i] for i in col if ks[i]]
+            kw = max(len(k) for k, _ in items)
+            for r, (k, w) in enumerate(items):                            # keys line up, descriptions line up
+                self.assertEqual(rows[r][start:start + len(k)], k)
+                self.assertEqual(rows[r][start + kw + 1:start + kw + 1 + len(w)], w)
+            start += kw + 1 + max(len(w) for _, w in items) + th.KEY_GAP
+        self.assertTrue(rows[0].rstrip().endswith("S save") or "S save" in rows[0])  # save and undo together
+        self.assertEqual(ui.message_line("").plain, "")
+        self.assertEqual(ui.message_line("Saved", "  ").plain, "  › Saved")
+        self.assertNotIn("then the AI tab", str(ui.KEYS["Report"]))

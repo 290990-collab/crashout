@@ -40,7 +40,7 @@ Live (while it holds: the target profile competes, `stay` keeps the PC from the 
 
 | key | meaning | allowed |
 |---|---|---|
-| `mode` | Actions on the PC (observe: none) | observe / act |
+| `mode` | Actions on the PC | observe / act |
 | `poll_s` | Agent checks every | 0.5..60 s |
 | `hold_s` | Keep profile after app closes | 0..86400 s |
 | `away_after_s` | Seconds without input before the away profile | 10..86400 s |

@@ -172,20 +172,31 @@ def _keys(group):
     return t
 
 
-def keys_grid(groups, width):
-    """The key groups of a tab in an aligned grid: equal cells, as many per row as fit, rows balanced (4 groups
-    that do not fit in one row become 2 + 2, not 3 + 1)."""
-    pieces = [_keys(g) for g in groups if g]
-    if not pieces:
+KEY_GAP = 5  # spaces between two columns of keys
+
+
+def keys_grid(items, width):
+    """[(key, what it does)] in a grid of equal columns: every key in a column of its own, every description
+    starting at the same place, filled top to bottom (so the keys read in their order), as many columns as fit and
+    the rows balanced. None is an empty cell: it ends a column early so the next group starts a new one."""
+    keys = [x for x in items if x]
+    if not keys:
         return Text("")
-    cell = max(p.cell_len for p in pieces) + 6
-    per_row = max(1, min(len(pieces), width // cell))
-    rows = -(-len(pieces) // per_row)
-    per_row = -(-len(pieces) // rows)
+    kw = max(len(k) for k, _ in keys)
+    dw = max(len(w) for _, w in keys)
+    cols = max(1, min(len(items), (width + KEY_GAP) // (kw + 1 + dw + KEY_GAP)))
+    rows = -(-len(items) // cols)
+    cols = -(-len(items) // rows)
+    grid = [[items[c * rows + r] if c * rows + r < len(items) and items[c * rows + r] else ("", "")
+             for r in range(rows)] for c in range(cols)]
     t = Table(box=None, padding=0, show_header=False, show_edge=False, pad_edge=False)
-    for _ in range(per_row):
-        t.add_column(width=cell, no_wrap=True)
+    for c, col in enumerate(grid):  # each column as wide as its own keys and descriptions
+        t.add_column(width=max(len(k) for k, _ in col) + 1, no_wrap=True)
+        t.add_column(width=max(len(w) for _, w in col) + (KEY_GAP if c < cols - 1 else 0), no_wrap=True)
     for r in range(rows):
-        cells = pieces[r * per_row:(r + 1) * per_row]
-        t.add_row(*(cells + [Text("")] * (per_row - len(cells))))
+        cells = []
+        for col in grid:
+            k, w = col[r]
+            cells += [Text(k, style=f"bold {FG}"), Text(w, style=DIM)]
+        t.add_row(*cells)
     return t

@@ -127,6 +127,8 @@ These are the example profiles: you can rename them, add your own (`+` in Profil
 | `Q` | quit (with unsaved changes the first `Q` only warns) |
 | `Esc` | close a list or a prompt |
 
+The keys of what is on screen are always listed at the bottom: a list or a prompt opened inside a tab shows its own. The last message (saved, applied, an error) appears under them and goes away after 15 seconds.
+
 Changes in Profiles and Settings are a **draft** until `S`: an *unsaved changes* badge shows it, `U` drops it. Every save is checked (names, plan GUIDs, every number in its range) and the previous config is kept as `config.json.bak`.
 
 ## Overview
