@@ -8,7 +8,9 @@ Never touched: processes of other users / Windows (C:\\Windows), a process playi
 Chrome's audio process, Spotify, Discord), a priority set by hand or by the app, the apps that trigger a profile,
 Python (this agent, your scripts), the GPU overlay /
 recording / tuning tools. Each process is touched once per calm period: an app that raises itself is not
-fought. The touched pids are kept in calm.json, so an agent restart can put them back."""
+fought. A process a calmed app starts during the period (a terminal of a calmed editor) gets its below-normal
+priority from Windows: it is put back with the rest when the period ends, at once if it triggers a profile.
+The touched pids are kept in calm.json, so an agent restart can put them back."""
 import ctypes
 import os
 import time
@@ -69,11 +71,12 @@ def plays_audio(pid: int) -> bool:
     return "audioses.dll" in win.modules(pid)
 
 
-def scores(calm_profiles=("audio", "game"), days=DAYS, half_life=HALF_LIFE) -> dict:
+def scores(calm_profiles=("audio", "game"), idle=("server",), days=DAYS, half_life=HALF_LIFE) -> dict:
     """{exe name: average CPU, % of one core} of the background apps, from the finished days of the monitor data,
     newer days weighing more. From the time in the calm profiles once there are 2 hours of it (what runs behind the
     game / DAW); before that from all the time in use (not Server) and only for processes present at least half of
-    it, so an app used now and then in the foreground (a benchmark) does not count."""
+    it, so an app used now and then in the foreground (a benchmark) does not count. idle: the away profile(s), left
+    out like the time the agent was stopped."""
     import pcopt_report as rep
     today = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
     acc = {"calm": [{}, {}, 0.0], "use": [{}, {}, 0.0]}  # [cpu*dt by exe, seconds seen by exe, seconds in total]
@@ -84,7 +87,7 @@ def scores(calm_profiles=("audio", "game"), days=DAYS, half_life=HALF_LIFE) -> d
         w = 0.5 ** (age / half_life)
         a = rep._day_acc(path)
         for prof, t in a.tot.items():
-            if prof in ("server", "agente_fermo"):
+            if prof in idle or prof == "agente_fermo":
                 continue
             for k in ("calm", "use") if prof in calm_profiles else ("use",):
                 num, seen, _ = acc[k]
@@ -135,13 +138,16 @@ class Calmer:
         self.auto, self.denied = st.get("auto", []), set(st.get("denied", []))
         self.sc, self.scored = st.get("scores", {}), st.get("scored", "")
         self.done = {}      # pid -> exe name, calmed by us
+        self.kids = {}      # pid -> exe name, started by a calmed process during the period: Windows gives them the
+        #                     parent's below-normal priority, so they are put back with the rest
+        self.known = None   # pids of the previous poll of the period (None: no period, or no parent pids)
         self.tried = set()  # (pid, name) already looked at in this calm period
         self.active = False
         self.period = set()  # exe names calmed since the last take_period() (the agent logs them per profile)
 
     def _save(self):
         top = dict(sorted(self.sc.items(), key=lambda x: -x[1])[:20])
-        core.write_json(FILE, {"pids": {str(k): v for k, v in self.done.items()}, "auto": self.auto,
+        core.write_json(FILE, {"pids": {str(k): v for k, v in {**self.kids, **self.done}.items()}, "auto": self.auto,
                                "denied": sorted(self.denied), "scores": {k: round(v, 3) for k, v in top.items()},
                                "scored": self.scored})
 
@@ -163,7 +169,8 @@ class Calmer:
         today = time.strftime("%Y-%m-%d")
         if self.scored != today:
             try:
-                self.sc, self.scored = self.scorer([p for p in cfg["profiles"] if wanted(cfg, p)]), today
+                self.sc, self.scored = self.scorer([p for p in cfg["profiles"] if wanted(cfg, p)],
+                                                   [cfg.get("away_profile", "server")]), today
             except Exception:  # noqa: BLE001  (no monitor data: manual list only)
                 self.sc = {}
         self.auto = pick(self.sc, self.auto, self._skip(cfg, procs), lambda n: openable(n, procs))
@@ -173,8 +180,36 @@ class Calmer:
         never = {x.lower() for x in c.get("never", [])}
         return tuple(x for x in [a.lower() for a in c.get("apps", [])] + self.auto if x not in never)
 
-    def step(self, cfg: dict, profile: str, procs: list) -> int:
-        """procs: [(pid, lower-case exe name)] of this poll. Returns how many processes are calmed now."""
+    def _children(self, procs, parents, protect) -> bool:
+        """Notes the processes started since the previous poll by a calmed process (or by one of its children):
+        they inherited below-normal priority. One that triggers a profile is put back at once. True if changed."""
+        now = {pid for pid, _ in procs}
+        if self.known is None:  # first poll of the period: children already running did not inherit anything
+            self.known = now
+            return False
+        new = [(pid, n) for pid, n in procs if pid not in self.known and pid not in self.done]
+        self.known = now
+        changed, grew = False, True
+        while grew:  # a child's child started in the same poll
+            grew = False
+            for pid, n in new:
+                if pid not in self.kids and (parents.get(pid) in self.done or parents.get(pid) in self.kids):
+                    self.kids[pid], grew, changed = n, True, True
+        for pid, n in list(self.kids.items()):
+            if protect and n.startswith(protect) and pid in now:
+                self.set(pid, False)
+                del self.kids[pid]
+        return changed
+
+    def _put_back_kids(self, alive) -> None:
+        for pid, name in self.kids.items():
+            if alive.get(pid) == name:
+                self.set(pid, False)
+        self.kids, self.known = {}, None
+
+    def step(self, cfg: dict, profile: str, procs: list, parents: dict | None = None) -> int:
+        """procs: [(pid, lower-case exe name)] of this poll; parents: {pid: parent pid} of the same snapshot (None:
+        children of calmed apps are not followed). Returns how many processes are calmed now."""
         on = wanted(cfg, profile)
         alive = dict(procs)
         changed = False
@@ -194,12 +229,14 @@ class Calmer:
                         self.set(pid, False)
             self.left, changed = {}, True
         if not apps:
-            if self.done:
+            if self.done or self.kids:
                 for pid, name in self.done.items():
                     if alive.get(pid) == name:
                         self.set(pid, False)
+                self._put_back_kids(alive)
                 self.done, changed = {}, True
             self.tried.clear()
+            self.known = None
         else:
             protect = tuple(x.lower() for r in cfg["rules"] for x in r.get("prefix", []))
             denied = False
@@ -223,10 +260,15 @@ class Calmer:
                 self.tried = {k for k in self.tried if k[1] not in self.auto}
                 changed = True
             self.tried &= set(procs)
+            if parents is not None:
+                changed = self._children(procs, parents, protect) or changed
             gone = [p for p, n in self.done.items() if alive.get(p) != n]
             for p in gone:
                 del self.done[p]
-            changed = changed or bool(gone)
+            ended = [p for p, n in self.kids.items() if alive.get(p) != n]
+            for p in ended:
+                del self.kids[p]
+            changed = changed or bool(gone) or bool(ended)
         if changed:
             self._save()
         return len(self.done)
@@ -242,5 +284,6 @@ class Calmer:
         for pid, name in self.done.items():
             if alive.get(pid) == name:
                 self.set(pid, False)
+        self._put_back_kids(alive)
         self.done = {}
         self._save()

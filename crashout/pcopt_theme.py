@@ -22,6 +22,16 @@ FG, DIM, FAINT = "#ece6f5", "#9a8fae", "#4b3f5c"
 ACCENT, INK = "#ffd23f", "#1a0e24"
 OK, WARN, BAD = "#3ddc84", "#ffa62b", "#ff4b3e"
 PROFILE = {"audio": "#e879f9", "game": "#f472b6", "ai": "#22d3ee", "normal": "#e2dcef", "server": "#7aa2ff"}
+EXTRA = ["#a3e635", "#fb923c", "#c084fc", "#2dd4bf", "#facc15", "#f87171", "#60a5fa", "#e2dcef"]
+
+
+def profile_color(p) -> str:
+    """The profile's colour: fixed for the five built-in names, else picked from the name (same name, same colour)."""
+    if p in PROFILE:
+        return PROFILE[p]
+    if not p:
+        return FG
+    return EXTRA[sum(map(ord, str(p))) % len(EXTRA)]
 GAP = 3       # spaces between columns
 MAX_W = 108   # widest the content column gets
 SECTION_GAP = 2

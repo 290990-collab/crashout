@@ -6,7 +6,7 @@ Event driven: Windows signals the agent when a watched registry key or startup f
 write in bursts) a fresh inventory is compared with the previous one. Once a day also for what sends no signal
 (scheduled tasks, read with Get-ScheduledTask), and every 10 minutes a light check of the rest (≈ 30 ms; the file
 is written only when something changed). Something new that runs in the background gets a
-Windows notification. Results in inventory.json: the inventory and the changes of the last 14 days (at most 20);
+Windows notification. Results in inventory.json: the inventory and the changes of the last 14 days (at most 30);
 the Health tab shows them, I there hides them (inventory_seen.json, written by the console only)."""
 import ctypes
 import os

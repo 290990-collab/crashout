@@ -19,6 +19,8 @@ import pcopt_edit as ed
 import pcopt_health as hl
 import pcopt_inventory as inv
 import pcopt_learn as learn
+import pcopt_live as live
+import pcopt_proposal as pr_
 import pcopt_report as rep
 import pcopt_settings as cs
 
@@ -37,7 +39,9 @@ Please:
 4. Go through the third-party services and startup entries: which ones can start on demand instead.
 Give concrete, reversible steps, the expected gain (use the measured numbers), and the risk. Respect the sections
 "Already done" and "The user does not want". Do not suggest disabling security features (Defender, memory
-integrity, UAC, Windows Update) or running scripts downloaded from the internet."""
+integrity, UAC, Windows Update) or running scripts downloaded from the internet.
+5. End with a CRASHOUT proposal as described in the last section, "How to answer", so the user can apply the
+   changes that CRASHOUT itself can make with one key."""
 
 
 def _cpu_name():
@@ -93,25 +97,34 @@ def build(cfg, health=None, sensors=None, days=14):
     for title, k in (("Already done (do not suggest again)", "done"), ("The user does not want", "refused")):
         if notes.get(k):
             L += [f"## {title}", ""] + [f"- {x}" for x in notes[k]] + [""]
-    L += ["## Profiles (highest priority first; the active profile sets the power plan)", ""]
+    L += ["## Profiles (highest priority first; the active profile sets the power plan)", "",
+          "- Mode: " + ("act (plans, calm and services are applied)" if core.acting(cfg) else
+                        "observe (profiles are only recognised and logged, nothing on the PC is changed)"), ""]
     rules = {}
     for r in cfg["rules"]:
         rules.setdefault(r["profile"], []).extend(r.get("prefix", []) + [os.path.basename(x) for x in r.get("path", [])])
     for p in sorted(cfg["profiles"], key=lambda p: -cfg["profiles"][p]["priority"]):
         pr = cfg["profiles"][p]
-        g = pr["plan"].lower()
-        L.append(f"- **{pr['label']}** ({p}): plan \"{plans.get(g, g)}\": {ed.plan_summary(g)}")
+        g = core.plan_of(cfg, p)
+        L.append(f"- **{pr['label']}** ({p}): " + ("plan not changed by this profile" if g is None else
+                                                   f"plan \"{plans.get(g, g)}\": {ed.plan_summary(g)}"))
         L.append(f"  - starts when running: {', '.join(rules.get(p, [])) or '(none: default / no input)'}")
     lst = core.read_json(learn.FILE) or {}
     never = cfg.get("learn", {}).get("never", [])
-    got = [f"{x} → {a['profile']} ({a['why']})" for x, a in lst.get("apps", {}).items() if x not in never]
+    got = [f"{x} → {learn.profile_of(cfg, a) or 'off'} ({learn.WHY.get(learn.signal_of(a), a.get('why', '?'))})"
+           for x, a in lst.get("apps", {}).items() if x not in never]
+    smap = learn.signal_map(cfg)
     c, cst = cfg.get("calm", {}), core.read_json(calm.FILE) or {}
     L += ["", "## Agent choices", "",
+          "- Signals (how new apps are learned): " + "; ".join(f"{s} ({learn.WHY[s]}) → {p or 'off'}"
+                                                                 for s, p in smap.items()),
+          "- Live signals (while they hold: start a profile, or \"stay\" = no away profile): "
+          + "; ".join(f"{s} ({live.WHY[s]}) → {t or 'off'}" for s, t in live.targets(cfg).items()),
           "- Apps learned by behaviour: " + (", ".join(got) or "none yet"),
           "- Calm profiles (background apps at below-normal priority + EcoQoS): "
-          + ", ".join(cfg["profiles"][p]["label"] for p in cfg["profiles"] if cfg["profiles"][p].get("calm")),
+          + (", ".join(cfg["profiles"][p]["label"] for p in cfg["profiles"] if cfg["profiles"][p].get("calm")) or "none"),
           "  - always: " + (", ".join(c.get("apps", [])) or "-"),
-          "  - chosen from usage: " + (", ".join(f"{a} ({cst.get('scores', {}).get(a, 0):.2f} % core)"
+          "  - chosen from usage: " + (", ".join(f"{a} ({cst.get('scores', {}).get(a, 0):.2f} %/core)"
                                                   for a in cst.get("auto", [])) or "-"),
           "  - never: " + (", ".join(c.get("never", [])) or "-")]
     st = core.read_json(inv.FILE) or {}
@@ -138,16 +151,16 @@ def build(cfg, health=None, sensors=None, days=14):
         svc = core.read_json(SVC_FILE)
         if svc:
             L += ["", "Third-party services started on demand by CRASHOUT (start type manual; started while a trigger "
-                      "holds, stopped 60 s after; @audio = Audio profile):"]
+                      f"holds, stopped {svc.get('hold_s', 60)} s after; @<profile> = while that profile is active):"]
             L += [f"- {n}: {', '.join(t) or 'never started by CRASHOUT'}" for n, t in svc.get("services", {}).items()]
         ch = inv.visible(st, {})
         if ch:
             L += ["", "Changes in the last 14 days:"] + [f"- {x['ts']}: {x['kind']} {x['name']}: {x['what']}"
                                                          + (f" ({x['detail']})" if x['detail'] else "") for x in ch]
-    L += ["", f"Away (Server profile) after {cfg['away_after_s'] / 60:g} min without input; agent checks every "
+    L += ["", f"Away ({cfg['profiles'][cfg['away_profile']]['label']} profile) after {cfg['away_after_s'] / 60:g} min without input; agent checks every "
           f"{cfg['poll_s']} s; a profile is kept {cfg['hold_s']} s after its app closes.", "",
           "## Monitor settings", ""]
-    for path, label, unit, _ in cs.FIELDS:
+    for path, label, unit, _ in cs.fields(cfg):
         if path[0] == "monitor":
             L.append(f"- {label}: {cs.shown(path, cs.get(cfg, path))} {unit}")
     L += ["", f"## Health (Windows event logs, last {hl.DAYS} days)", ""]
@@ -166,6 +179,7 @@ def build(cfg, health=None, sensors=None, days=14):
     for what, val, detail in sensors or []:
         L.append(f"- {what}: {val} ({detail})")
     L += ["", f"## Usage, last {days} days", "", "```"] + rep.report_lines(days) + ["```", ""]
+    L += [pr_.schema_text(cfg, plans), ""]
     text = "\n".join(L)
     for secret in {os.environ.get("USERNAME"), os.environ.get("COMPUTERNAME")} - {None, ""}:
         text = text.replace(secret, "<redacted>")

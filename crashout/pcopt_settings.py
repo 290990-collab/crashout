@@ -22,12 +22,13 @@ SUMMARY_KB = 10               # one gzipped day summary in logs/report_cache
 
 # (path in config.json, label, unit, choices) - values outside the choices are kept and shown as they are
 FIELDS = [
+    (("mode",), "Actions on the PC (observe: none)", "", ["observe", "act"]),
     (("poll_s",), "Agent checks every", "s", [1, 2, 3, 5, 10, 15, 30]),
     (("hold_s",), "Keep profile after app closes", "s", [0, 10, 30, 60, 120, 300, 600]),
     (("away_after_s",), "Server profile after idle", "min", [60, 300, 600, 900, 1800, 3600, 7200]),
     (("monitor", "interval_s"), "Monitor sample every", "s", [2, 5, 10, 15, 30, 60]),
     (("monitor", "interval_s_by_profile", "audio"), "Monitor sample in Audio", "s", [1, 2, 5, 10]),
-    (("monitor", "min_cpu_core_pct"), "Log processes above CPU", "% core", [0, 0.25, 0.5, 1, 2, 5]),
+    (("monitor", "min_cpu_core_pct"), "Log processes above CPU", "%/core", [0, 0.25, 0.5, 1, 2, 5]),
     (("monitor", "min_io_kbs"), "  or above disk I/O", "KB/s", [0, 16, 32, 64, 128, 256, 1024]),
     (("monitor", "min_ws_mb"), "  or above RAM", "MB", [0, 100, 200, 300, 500, 1000, 2000]),
     (("monitor", "full_every_min"), "Snapshot of all processes", "min", [0, 15, 30, 60, 120, 240]),
@@ -37,7 +38,20 @@ FIELDS = [
     (("calm", "auto"), "Calm apps from usage", "", [0, 1]),
     (("report", "keep_summary_days"), "Keep daily summaries", "days", [14, 30, 90, 180, 365]),
 ]
-DEFAULTS = {("monitor", "min_ws_mb"): 300, ("monitor", "full_every_min"): 60, ("alerts", "every_min"): 60, ("learn", "on"): 1, ("calm", "auto"): 1, ("report", "keep_summary_days"): 90}
+DEFAULTS = {("mode",): "act", ("monitor", "min_ws_mb"): 300, ("monitor", "full_every_min"): 60, ("alerts", "every_min"): 60, ("learn", "on"): 1, ("calm", "auto"): 1, ("report", "keep_summary_days"): 90}
+
+
+def fields(cfg) -> list:
+    """FIELDS as this config shows them: the idle setting names the away profile, the Audio sample interval only
+    while there is an audio profile."""
+    out = []
+    for path, label, unit, ch in FIELDS:
+        if path[:2] == ("monitor", "interval_s_by_profile") and path[2] not in cfg["profiles"]:
+            continue
+        if path == ("away_after_s",):
+            label = f"{cfg['profiles'].get(cfg['away_profile'], {}).get('label', 'Away')} profile after idle"
+        out.append((path, label, unit, ch))
+    return out
 
 
 def get(cfg, path):
@@ -59,6 +73,8 @@ def put(cfg, path, value):
 def shown(path, value):
     if value is None:
         return "-"
+    if isinstance(value, str):
+        return value
     if path in (("monitor", "full_every_min"), ("alerts", "every_min")) and value == 0:
         return "off"
     if path in (("learn", "on"), ("calm", "auto")):
@@ -73,6 +89,9 @@ def step(path, value, d):
     ch = next(f[3] for f in FIELDS if f[0] == path)
     if value is None:
         return ch[0]
+    if isinstance(ch[0], str):  # a word setting: + / − move along the list (an unknown value starts at the first)
+        i = ch.index(value) if value in ch else -1
+        return ch[max(0, min(len(ch) - 1, i + (1 if d > 0 else -1)))] if i >= 0 else ch[0]
     if d > 0:
         return next((c for c in ch if c > value), ch[-1])
     return next((c for c in reversed(ch) if c < value), ch[0])

@@ -2,7 +2,9 @@
 - Gpu: per-process GPU use from the "GPU Engine" and "GPU Process Memory" performance counters (PDH), the same
   numbers as Task Manager; one collect costs a few ms;
 - foreground window, whether it fills its screen, which processes have a visible window;
-- the modules (DLLs) a process has loaded, the ASIO driver DLLs installed."""
+- the modules (DLLs) a process has loaded, the ASIO driver DLLs installed;
+- for the live signals (pcopt_live): system-wide power requests, network receive rate, whole-machine CPU busy,
+  microphone / webcam in use, remote session, battery. None of them needs administrator rights."""
 import ctypes
 import os
 import winreg
@@ -45,8 +47,8 @@ _FMT = 0x200 | 0x8000  # PDH_FMT_DOUBLE | PDH_FMT_NOCAP100
 
 
 class Gpu:
-    """collect() -> {pid: [3D engine %, compute engine %, dedicated video memory bytes]}, the utilisation averaged
-    since the previous collect (the first call only primes the counters)."""
+    """collect() -> {pid: [3D engine %, compute engine %, dedicated video memory bytes, video encode engine %]}, the
+    utilisation averaged since the previous collect (the first call only primes the counters)."""
 
     def __init__(self):
         self.q = ctypes.c_void_p()
@@ -80,17 +82,119 @@ class Gpu:
             except (IndexError, ValueError):
                 continue
             kind = name.rsplit("engtype_", 1)[-1].lower()
-            row = out.setdefault(pid, [0.0, 0.0, 0.0])
+            row = out.setdefault(pid, [0.0, 0.0, 0.0, 0.0])
             if kind == "3d":
                 row[0] += v
             elif "compute" in kind or "cuda" in kind:
                 row[1] += v
+            elif "videoencode" in kind:  # NVENC / AMF / Quick Sync: recording and streaming
+                row[3] += v
         for name, v in self._array(self.mem):  # pid_123_luid_..._phys_0
             try:
-                out.setdefault(int(name.split("_", 2)[1]), [0.0, 0.0, 0.0])[2] += v
+                out.setdefault(int(name.split("_", 2)[1]), [0.0, 0.0, 0.0, 0.0])[2] += v
             except (IndexError, ValueError):
                 continue
         return out
+
+
+# ---------------- live signals ----------------
+def power_requests() -> int:
+    """Windows' system-wide execution state: 1 = an app keeps the system awake (an audio stream counts, some
+    downloads), 2 = an app keeps the display on (video playing). 0 if it cannot be read."""
+    st = wt.ULONG()
+    try:
+        if ctypes.windll.powrprof.CallNtPowerInformation(16, None, 0, ctypes.byref(st), ctypes.sizeof(st)) == 0:
+            return st.value & 0x3
+    except OSError:
+        pass
+    return 0
+
+
+class Net:
+    """rate() -> bytes received per second on the busiest network interface since the previous call (the max, not
+    the sum: a VPN interface carries the same bytes as the adapter under it). None if it cannot be read."""
+    def __init__(self):
+        self.q, self.c = ctypes.c_void_p(), ctypes.c_void_p()
+        if _PDH.PdhOpenQueryW(None, 0, ctypes.byref(self.q)):
+            raise OSError("PdhOpenQuery failed")
+        if _PDH.PdhAddEnglishCounterW(self.q, r"\Network Interface(*)\Bytes Received/sec", 0, ctypes.byref(self.c)):
+            _PDH.PdhCloseQuery(self.q)
+            raise OSError("network counters not available")
+        _PDH.PdhCollectQueryData(self.q)
+
+    def rate(self):
+        if _PDH.PdhCollectQueryData(self.q):
+            return None
+        vals = [v for _, v in Gpu._array(self.c)]
+        return max(vals) if vals else 0.0
+
+
+class _FT(ctypes.Structure):
+    _fields_ = [("lo", wt.DWORD), ("hi", wt.DWORD)]
+
+
+def cpu_times() -> tuple:
+    """(busy, total) seconds of all cores since boot; two calls give the whole machine's busy share between them."""
+    i, k, u = _FT(), _FT(), _FT()
+    if not _K32.GetSystemTimes(ctypes.byref(i), ctypes.byref(k), ctypes.byref(u)):
+        raise OSError("GetSystemTimes failed")
+    f = lambda t: ((t.hi << 32) | t.lo) / 1e7  # noqa: E731
+    return f(k) + f(u) - f(i), f(k) + f(u)
+
+
+_CAM = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore"
+
+
+def capture_in_use() -> list:
+    """Short names of the apps using the microphone or the webcam right now (Windows' privacy records, the same
+    that light the microphone icon in the taskbar): LastUsedTimeStart set and LastUsedTimeStop still 0."""
+    out = []
+
+    def walk(path, depth):
+        try:
+            k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path)
+        except OSError:
+            return
+        with k:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(k, i)
+                except OSError:
+                    break
+                i += 1
+                if depth == 0 and sub == "NonPackaged":  # desktop apps sit one level deeper
+                    walk(path + "\\" + sub, 1)
+                    continue
+                try:
+                    with winreg.OpenKey(k, sub) as sk:
+                        start = winreg.QueryValueEx(sk, "LastUsedTimeStart")[0]
+                        stop = winreg.QueryValueEx(sk, "LastUsedTimeStop")[0]
+                except OSError:
+                    continue
+                if start and not stop:  # C:#Program Files#App#app.exe, or a store app family name
+                    out.append(sub.split("#")[-1].split("_")[0].lower())
+    for cap in ("microphone", "webcam"):
+        walk(_CAM + "\\" + cap, 0)
+    return sorted(set(out))
+
+
+def remote_session() -> bool:
+    """True in a Remote Desktop session (other remote tools, Parsec or similar, look like a local session)."""
+    return bool(_U32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+
+
+class _SPS(ctypes.Structure):
+    _fields_ = [("ac", ctypes.c_ubyte), ("flag", ctypes.c_ubyte), ("pct", ctypes.c_ubyte), ("saver", ctypes.c_ubyte),
+                ("life", wt.DWORD), ("full", wt.DWORD)]
+
+
+def on_battery() -> bool:
+    """True if the PC has a battery and runs on it (AC line offline)."""
+    s = _SPS()
+    if not _K32.GetSystemPowerStatus(ctypes.byref(s)):
+        return False
+    return s.ac == 0 and s.flag != 128  # 128: no system battery
 
 
 # ---------------- windows ----------------

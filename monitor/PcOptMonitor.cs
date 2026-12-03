@@ -2,6 +2,8 @@
 // started at boot by the scheduled task "PcOptMonitor". Reads only DATA from the user-writable pcopt folder
 // (config.json "monitor" numbers, bounds-checked; state.json profile name, pattern-checked) and writes only to
 // C:\ProgramData\PcOpt\monitor (admin-write, users-read). One CSV per day, columns as in pcopt_report.py.
+// It also applies the administrator actions the user approved in the CRASHOUT AI tab (admin_queue.json, written
+// by the elevated admin_queue.ps1 only), with their undo data in C:\ProgramData\PcOpt\admin_done.json.
 //   PcOptMonitor.exe            run forever (the task)
 //   PcOptMonitor.exe --once N   one N-second sample printed to stdout (manual check)
 using System;
@@ -119,6 +121,11 @@ static class PcOptMonitor
         } catch (Exception ex) { Err("config rejected, previous values kept: " + ex.Message); }
     }
 
+    // observe mode of the agent (state.json "mode": "observe"): no service is started or put back on manual start;
+    // the ones this monitor started are stopped as when their trigger ends. Kept as last read while the agent is
+    // stopped; a state.json without "mode" (older agent) means act.
+    static bool observe = false;
+
     static string Profile()
     {
         try {
@@ -126,6 +133,7 @@ static class PcOptMonitor
                 File.ReadAllText(Path.Combine(UserDir, "state.json")));
             double updated = Convert.ToDouble(st["updated"], Inv);
             double now = (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds;
+            object md; observe = st.TryGetValue("mode", out md) && (md as string) == "observe";
             if (now - updated > 30) return "agente_fermo";  // nobody logged on, or the agent is not running
             string p = st["profile"] as string;
             return p != null && ProfileRe.IsMatch(p) ? p : "sconosciuto";
@@ -193,7 +201,7 @@ static class PcOptMonitor
         try {
             var root = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(File.ReadAllText(SvcFile));
             object h; double hold = root.TryGetValue("hold_s", out h) ? Num(h, 0, 3600) : 60;
-            var rules = new Dictionary<string, string[]>();
+            var rules = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);  // service names: any case
             foreach (var kv in (Dictionary<string, object>)root["services"]) {
                 if (!SvcRe.IsMatch(kv.Key)) { Err("services.json: bad service name " + kv.Key); continue; }
                 var trig = new List<string>();
@@ -231,7 +239,7 @@ static class PcOptMonitor
             }
             if (svcBad.Remove(name)) SvcNote(name + ": installed again");
             ok.Add(name);
-            if (start == 2) {  // automatic (also delayed): an installer / update put it back
+            if (start == 2 && !observe) {  // automatic (also delayed): an installer / update put it back
                 try { SetManualStart(name); SvcNote(name + ": start auto -> manual (set back by an update)"); }
                 catch (Exception ex) { Err("service " + name + ": back to manual failed: " + ex.Message); }
             }
@@ -247,7 +255,7 @@ static class PcOptMonitor
             if (kv.Value.Length == 0 || !svcOk.Contains(kv.Key) ||
                 (svcFail.ContainsKey(kv.Key) && now - svcFail[kv.Key] < 60)) continue;
             string why = null;
-            foreach (string t in kv.Value)
+            if (!observe) foreach (string t in kv.Value)
                 if (t[0] == '@' ? t.Substring(1) == profile : running.Contains(t)) { why = t; break; }
             try {
                 using (var sc = new System.ServiceProcess.ServiceController(kv.Key)) {
@@ -275,6 +283,244 @@ static class PcOptMonitor
             if (fi.Exists && fi.Length > 200000) { File.Delete(SvcLog + ".old"); File.Move(SvcLog, SvcLog + ".old"); }
             File.AppendAllText(SvcLog, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ", Inv) + msg + "\r\n");
         } catch (Exception) { }
+    }
+
+    // ---------------- administrator actions (CRASHOUT AI tab, approved with one UAC prompt) ----------------
+    // C:\ProgramData\PcOpt\admin_queue.json is written only by admin_queue.ps1, run elevated by the console after the
+    // user approved the UAC prompt (the script checks the SHA-256 of the request the console reviewed). This monitor
+    // takes the file, checks each action against the catalog of pcopt_admin.py (lists below, compared by a test),
+    // keeps the previous value and applies the new one. {"actions": [...]} applies, {"undo": [n, ...]} puts the
+    // previous values of entries n back. Results and the undo data in admin_done.json (users read), one line per
+    // action in admin.log. A refused or failed action changes nothing.
+    const string AdmQueue = @"C:\ProgramData\PcOpt\admin_queue.json";
+    const string AdmDone = @"C:\ProgramData\PcOpt\admin_done.json";
+    const string AdmLog = @"C:\ProgramData\PcOpt\admin.log";
+    static readonly Regex AdmTaskRe = new Regex(@"^\\[^<>:""|?*\r\n]{1,250}$");
+    static readonly Regex AdmGuidRe = new Regex(@"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$");
+    // ADMIN-LISTS-BEGIN: the same values as pcopt_admin.py (PROTECTED, TASK_DENY, PLAN_SETTINGS); test_pcopt compares them
+    static readonly HashSet<string> AdmProtected = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        "appxsvc", "audioendpointbuilder", "audiosrv", "bfe", "bits", "brokerinfrastructure", "clipsvc", "coremessagingregistrar",
+        "cryptsvc", "dcomlaunch", "deviceinstall", "dhcp", "dnscache", "efs", "eventlog", "gpsvc",
+        "keyiso", "lanmanworkstation", "lsm", "mpssvc", "netprofm", "nlasvc", "nsi", "plugplay",
+        "power", "profsvc", "rpceptmapper", "rpcss", "samss", "schedule", "securityhealthservice", "sense",
+        "staterepository", "systemeventsbroker", "themes", "timebrokersvc", "trustedinstaller", "usermanager", "usosvc", "vaultsvc",
+        "w32time", "wcmsvc", "wdnissvc", "windefend", "winhttpautoproxysvc", "winmgmt", "wlansvc", "wscsvc",
+        "wuauserv",
+    };
+    static readonly string[] AdmTaskDeny = {
+        "\\microsoft\\windows\\windowsupdate\\",
+        "\\microsoft\\windows\\updateorchestrator\\",
+        "\\microsoft\\windows\\waasmedic\\",
+        "\\microsoft\\windows\\windows defender\\",
+        "\\microsoft\\windows\\exploitguard\\",
+        "\\microsoft\\windows\\systemrestore\\",
+        "\\microsoft\\windows\\taskscheduler\\",
+        "\\microsoft\\windows\\bitlocker\\",
+        "\\microsoft\\windows\\tpm\\",
+        "\\microsoft\\windows\\device setup\\",
+    };
+    static readonly Dictionary<string, string[]> AdmPlan = new Dictionary<string, string[]> {
+        { "cpu_min", new[] { "54533251-82be-4824-96c1-47b60b740d00", "893dee8e-2bef-41e0-89c6-b55d0929964c", "0", "100" } },
+        { "cpu_max", new[] { "54533251-82be-4824-96c1-47b60b740d00", "bc5038f7-23e0-4960-96da-33abaf5935ec", "1", "100" } },
+        { "screen_s", new[] { "7516b95f-f776-4464-8c53-06167f40cc99", "3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e", "0", "86400" } },
+        { "disk_s", new[] { "0012ee47-9041-4b5d-9b77-535fba8b1442", "6738e2c4-e8a5-4a42-b16a-e040e769756e", "0", "86400" } },
+        { "usb_suspend", new[] { "2a737441-1930-4402-8d77-b2bebba308a3", "48e6b7a6-50f5-4782-a5d4-53bb8f07e226", "0", "1" } },
+        { "aspm", new[] { "501a4d13-42af-4429-9fd1-a8218c268e20", "ee12f906-d277-404b-b6da-e5fa1a576df5", "0", "2" } },
+    };
+    // ADMIN-LISTS-END
+
+    [StructLayout(LayoutKind.Sequential)] struct DelayedInfo { public bool fDelayedAutostart; }
+    [DllImport("advapi32", SetLastError = true)]
+    static extern bool ChangeServiceConfig2W(IntPtr svc, uint level, ref DelayedInfo info);
+    [DllImport("powrprof")] static extern uint PowerReadACValueIndex(IntPtr root, ref Guid scheme, ref Guid sub, ref Guid setting, out uint value);
+    [DllImport("powrprof")] static extern uint PowerWriteACValueIndex(IntPtr root, ref Guid scheme, ref Guid sub, ref Guid setting, uint value);
+    [DllImport("powrprof")] static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr guid);
+    [DllImport("powrprof")] static extern uint PowerSetActiveScheme(IntPtr root, ref Guid scheme);
+    [DllImport("kernel32")] static extern IntPtr LocalFree(IntPtr p);
+
+    static string S(Dictionary<string, object> d, string k) { object v; return d.TryGetValue(k, out v) ? v as string : null; }
+
+    // why the action is refused, or null; the same rules as pcopt_admin.check, plus what only SYSTEM can see
+    static string AdmCheck(Dictionary<string, object> d)
+    {
+        string a = S(d, "action");
+        if (a == "service_start") {
+            string s = S(d, "service"), st = S(d, "start");
+            if (s == null || !SvcRe.IsMatch(s)) return "service name missing or not valid";
+            if (AdmProtected.Contains(s)) return s + " is a core Windows service";
+            if (st != "manual" && st != "disabled" && st != "auto" && st != "delayed") return "start not valid";
+            if (svcRules.ContainsKey(s)) return s + " is started on demand by CRASHOUT (services.json)";
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + s)) {
+                if (k == null) return "not installed";
+                if ((Convert.ToInt32(k.GetValue("Type", 0), Inv) & 0x30) == 0) return "a driver, not a service";
+            }
+            return null;
+        }
+        if (a == "plan_value") {
+            string p = S(d, "plan"), st = S(d, "setting");
+            if (p == null || !AdmGuidRe.IsMatch(p)) return "plan must be a GUID";
+            if (st == null || !AdmPlan.ContainsKey(st)) return "setting not in the catalog";
+            object v; if (!d.TryGetValue("value", out v) || !(v is int)) return "value must be a whole number";
+            int n = (int)v, lo = int.Parse(AdmPlan[st][2], Inv), hi = int.Parse(AdmPlan[st][3], Inv);
+            if (n < lo || n > hi) return "value out of range";
+            return null;
+        }
+        if (a == "task") {
+            string t = S(d, "task");
+            if (t == null || !AdmTaskRe.IsMatch(t)) return "task path not valid";
+            foreach (string x in AdmTaskDeny) if (t.ToLowerInvariant().StartsWith(x)) return "a Windows update, security or recovery task";
+            object v; if (!d.TryGetValue("enabled", out v) || !(v is bool)) return "enabled must be true or false";
+            return null;
+        }
+        return "not in the catalog";
+    }
+
+    static object AdmRead(Dictionary<string, object> d)
+    {
+        string a = S(d, "action");
+        if (a == "service_start") {
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + S(d, "service"))) {
+                int s = Convert.ToInt32(k.GetValue("Start", 3), Inv), del = Convert.ToInt32(k.GetValue("DelayedAutostart", 0), Inv);
+                if (s == 2) return del == 1 ? "delayed" : "auto";
+                if (s == 3) return "manual";
+                if (s == 4) return "disabled";
+                throw new Exception("start type " + s + " (boot / system) is not changed");
+            }
+        }
+        if (a == "plan_value") {
+            Guid p = new Guid(S(d, "plan")), sub = new Guid(AdmPlan[S(d, "setting")][0]), set = new Guid(AdmPlan[S(d, "setting")][1]);
+            uint v; uint rc = PowerReadACValueIndex(IntPtr.Zero, ref p, ref sub, ref set, out v);
+            if (rc != 0) throw new Exception("power plan or setting not found (" + rc + ")");
+            return (int)v;
+        }
+        object task = AdmTask(S(d, "task"));
+        return (bool)task.GetType().InvokeMember("Enabled", System.Reflection.BindingFlags.GetProperty, null, task, null);
+    }
+
+    static void AdmWrite(Dictionary<string, object> d, object value)
+    {
+        string a = S(d, "action");
+        if (a == "service_start") {
+            string st = (string)value;
+            IntPtr scm = OpenSCManagerW(null, null, 0x1);
+            if (scm == IntPtr.Zero) throw new Exception("OpenSCManager " + Marshal.GetLastWin32Error());
+            try {
+                IntPtr s = OpenServiceW(scm, S(d, "service"), 0x2);  // SERVICE_CHANGE_CONFIG
+                if (s == IntPtr.Zero) throw new Exception("OpenService " + Marshal.GetLastWin32Error());
+                try {
+                    const uint NoChange = 0xFFFFFFFF;
+                    uint start = st == "manual" ? 3u : st == "disabled" ? 4u : 2u;
+                    if (!ChangeServiceConfigW(s, NoChange, start, NoChange, null, null, IntPtr.Zero, null, null, null, null))
+                        throw new Exception("ChangeServiceConfig " + Marshal.GetLastWin32Error());
+                    if (start == 2) {
+                        var info = new DelayedInfo { fDelayedAutostart = st == "delayed" };
+                        if (!ChangeServiceConfig2W(s, 3, ref info)) throw new Exception("delayed start " + Marshal.GetLastWin32Error());
+                    }
+                } finally { CloseServiceHandle(s); }
+            } finally { CloseServiceHandle(scm); }
+            return;
+        }
+        if (a == "plan_value") {
+            Guid p = new Guid(S(d, "plan")), sub = new Guid(AdmPlan[S(d, "setting")][0]), set = new Guid(AdmPlan[S(d, "setting")][1]);
+            uint rc = PowerWriteACValueIndex(IntPtr.Zero, ref p, ref sub, ref set, (uint)(int)value);
+            if (rc != 0) throw new Exception("PowerWriteACValueIndex " + rc);
+            IntPtr ptr;
+            if (PowerGetActiveScheme(IntPtr.Zero, out ptr) == 0) {
+                Guid active = (Guid)Marshal.PtrToStructure(ptr, typeof(Guid));
+                LocalFree(ptr);
+                if (active == p) PowerSetActiveScheme(IntPtr.Zero, ref p);  // a change to the active plan counts now
+            }
+            return;
+        }
+        object task = AdmTask(S(d, "task"));
+        task.GetType().InvokeMember("Enabled", System.Reflection.BindingFlags.SetProperty, null, task, new object[] { (bool)value });
+    }
+
+    static object AdmTask(string path)
+    {
+        int i = path.LastIndexOf('\\');
+        string folder = i <= 0 ? "\\" : path.Substring(0, i), name = path.Substring(i + 1);
+        var f = System.Reflection.BindingFlags.InvokeMethod;
+        object svc = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+        svc.GetType().InvokeMember("Connect", f, null, svc, new object[0]);
+        object dir = svc.GetType().InvokeMember("GetFolder", f, null, svc, new object[] { folder });
+        return dir.GetType().InvokeMember("GetTask", f, null, dir, new object[] { name });
+    }
+
+    static string AdmText(Dictionary<string, object> d)
+    {
+        var parts = new List<string>();
+        foreach (string k in new[] { "action", "service", "start", "plan", "setting", "value", "task", "enabled" }) {
+            object v; if (d.TryGetValue(k, out v)) parts.Add(k + "=" + Convert.ToString(v, Inv));
+        }
+        return string.Join(" ", parts);
+    }
+
+    static void AdminStep()
+    {
+        if (!File.Exists(AdmQueue)) return;
+        string text;
+        try { text = File.ReadAllText(AdmQueue); File.Delete(AdmQueue); }
+        catch (Exception ex) { Err("admin queue: " + ex.Message); return; }
+        var done = new List<object>();
+        try {
+            if (File.Exists(AdmDone)) done.AddRange((object[])new JavaScriptSerializer().DeserializeObject(File.ReadAllText(AdmDone)));
+        } catch (Exception ex) { Err("admin_done.json unreadable, started again: " + ex.Message); }
+        int next = 1;
+        foreach (object o in done) { var e = o as Dictionary<string, object>; if (e != null) next = Math.Max(next, Convert.ToInt32(e["n"], Inv) + 1); }
+        string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", Inv);
+        try {
+            var root = (Dictionary<string, object>)new JavaScriptSerializer().DeserializeObject(text);
+            object list;
+            if (root.TryGetValue("actions", out list) && list is object[])
+                foreach (object o in (object[])list) {
+                    var d = o as Dictionary<string, object>;
+                    if (d == null) continue;
+                    var keep = new Dictionary<string, object>();
+                    foreach (string k in new[] { "action", "service", "start", "plan", "setting", "value", "task", "enabled" }) {
+                        object v; if (d.TryGetValue(k, out v)) keep[k] = v;
+                    }
+                    var e = new Dictionary<string, object> { { "n", next++ }, { "ts", ts }, { "action", keep } };
+                    string why = AdmCheck(keep);
+                    if (why != null) e["status"] = "refused: " + why;
+                    else {
+                        try {
+                            object old = AdmRead(keep);
+                            object want = keep["action"] as string == "service_start" ? keep["start"] :
+                                          keep["action"] as string == "plan_value" ? keep["value"] : keep["enabled"];
+                            AdmWrite(keep, want);
+                            e["old"] = old; e["status"] = "done";
+                        } catch (Exception ex) { e["status"] = "failed: " + ex.Message; }
+                    }
+                    AdmNote(AdmText(keep) + ": " + e["status"]);
+                    done.Add(e);
+                }
+            if (root.TryGetValue("undo", out list) && list is object[])
+                foreach (object o in (object[])list) {
+                    int n; try { n = Convert.ToInt32(o, Inv); } catch (Exception) { continue; }
+                    foreach (object x in done) {
+                        var e = x as Dictionary<string, object>;
+                        if (e == null || Convert.ToInt32(e["n"], Inv) != n || e["status"] as string != "done") continue;
+                        var act = (Dictionary<string, object>)e["action"];
+                        try {
+                            if (AdmCheck(act) != null) throw new Exception(AdmCheck(act));
+                            AdmWrite(act, e["old"]); e["status"] = "undone"; e["undone"] = ts;
+                        } catch (Exception ex) { e["status"] = "done"; e["undo_error"] = ex.Message; }
+                        AdmNote("undo " + n + " " + AdmText(act) + ": " + (e["status"] as string == "undone" ? "back to " + Convert.ToString(e["old"], Inv) : "failed"));
+                    }
+                }
+        } catch (Exception ex) { Err("admin queue rejected: " + ex.Message); AdmNote("request rejected: " + ex.Message); }
+        if (done.Count > 500) done.RemoveRange(0, done.Count - 500);
+        try {
+            File.WriteAllText(AdmDone + ".tmp", new JavaScriptSerializer().Serialize(done), new UTF8Encoding(false));
+            if (File.Exists(AdmDone)) File.Delete(AdmDone);
+            File.Move(AdmDone + ".tmp", AdmDone);
+        } catch (Exception ex) { Err("admin_done.json: " + ex.Message); }
+    }
+
+    static void AdmNote(string msg)
+    {
+        try { File.AppendAllText(AdmLog, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ", Inv) + msg + "\r\n"); } catch (Exception) { }
     }
 
     // ---------------- sampling ----------------
@@ -438,6 +684,7 @@ static class PcOptMonitor
                         prev = cur; sb0 = sb; st0 = st; tPrev = now;
                     }
                     if (svcRules.Count > 0) ServicesStep(profile, now);
+                    AdminStep();
                 } catch (Exception ex) { Err(ex.ToString()); }
                 Thread.Sleep(1000);
             }

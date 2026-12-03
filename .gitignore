@@ -11,6 +11,8 @@ crashout/inventory.json
 crashout/logs/
 crashout/export/
 crashout/inventory_seen.json
+crashout/proposal.json
+crashout/admin_request.json
 crashout/*.bak
 crashout/*.new
 crashout/*.tmp

@@ -43,7 +43,8 @@ def main() -> int:
             changed.append(rel)
     stale = False  # the monitor and the service script it brings, compared with the admin-only installed copies
     for src, name in ((os.path.join(REPO, "monitor", "PcOptMonitor.cs"), "PcOptMonitor.cs"),
-                      (os.path.join(REPO, "scripts", "servizi_audio.ps1"), "servizi_audio.ps1")):
+                      (os.path.join(REPO, "scripts", "servizi_audio.ps1"), "servizi_audio.ps1"),
+                      (os.path.join(REPO, "scripts", "admin_queue.ps1"), "admin_queue.ps1")):
         dst = os.path.join(DST, "monitor", name)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if not os.path.exists(dst) or not filecmp.cmp(src, dst, shallow=False):

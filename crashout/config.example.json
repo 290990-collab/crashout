@@ -1,4 +1,5 @@
 {
+  "mode": "observe",
   "poll_s": 2,
   "hold_s": 60,
   "away_after_s": 900,
@@ -8,6 +9,8 @@
               "min_cpu_core_pct": 0.5, "min_io_kbs": 64, "min_ws_mb": 300, "full_every_min": 60},
   "report": {"keep_summary_days": 90},
   "alerts": {"every_min": 60},
+  "signals": {"call": "stay", "recording": "stay", "render": "stay", "media": "stay", "download": "stay",
+              "remote": "stay", "battery": null},
   "calm": {"apps": ["chrome.exe", "msedge.exe", "code.exe", "onedrive.exe", "phoneexperiencehost.exe"]},
   "notes": {
     "done": [],

@@ -32,6 +32,12 @@ BOUNDS = [
     (("alerts", "every_min"), 0, 10080, False),
     (("report", "keep_summary_days"), 1, 3650, False),
 ]
+SIGNALS = ("asio", "fullscreen_gpu", "vram_headless")  # what pcopt_learn recognises apps by (texts there)
+LIVE = ("call", "recording", "render", "media", "download", "remote", "battery")  # pcopt_live, read every poll
+STAY = "stay"  # a live signal's target: not a profile, it keeps the away profile from starting
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+HOURS_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
+MODES = ("act", "observe")  # observe: profiles are recognised and logged, nothing on the PC is changed
 PROFILE_RE = re.compile(r"^[a-z_]{1,20}$")  # the monitor writes profile names into its CSV: same pattern there
 
 
@@ -44,19 +50,68 @@ def load_config(path: str = CONFIG) -> dict:
     """Reads and validates config.json; any problem raises ValueError / KeyError with what is wrong."""
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
+    return check_config(cfg)
+
+
+def check_config(cfg) -> dict:
+    """The checks of load_config on a config already in memory (a draft, a proposal applied): returns it, or raises
+    ValueError with what is wrong (also for a wrong type anywhere, so a bad draft never becomes a crash)."""
+    if not isinstance(cfg, dict):
+        raise ValueError("config: not a JSON object")
+    try:
+        return _check(cfg)
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ValueError(f"config: missing or wrong type: {type(e).__name__} {e}") from None
+
+
+def _check(cfg: dict) -> dict:
+    if not isinstance(cfg["profiles"], dict) or not cfg["profiles"]:
+        raise ValueError("config: profiles must be an object with at least one profile")
     names = set(cfg["profiles"])
     for p, prof in cfg["profiles"].items():
+        if not isinstance(prof, dict):
+            raise ValueError(f"config: profile {p!r} must be an object")
+        lab = prof.get("label")
+        if not isinstance(lab, str) or not 1 <= len(lab) <= 40 or not lab.isprintable():
+            raise ValueError(f"config: label of {p!r} must be text of 1-40 characters")
+        if p == STAY:
+            raise ValueError(f"config: {STAY!r} cannot be a profile name (it is the target that keeps the PC awake)")
         if not PROFILE_RE.match(p):
             raise ValueError(f"config: profile name {p!r} must be 1-20 lower-case letters or _")
-        if not GUID_RE.fullmatch(str(prof.get("plan", ""))):
-            raise ValueError(f"config: plan of {p!r} is not a power plan GUID")
+        if prof.get("plan") is not None and not GUID_RE.fullmatch(str(prof["plan"])):
+            raise ValueError(f"config: plan of {p!r} is not a power plan GUID (leave it out: the plan is not touched)")
+        if not isinstance(prof.get("calm", False), bool):
+            raise ValueError(f"config: calm of {p!r} must be true or false")
         _num(prof.get("priority"), f"profiles.{p}.priority", -1000, 1000)
+    if cfg.get("mode", "act") not in MODES:
+        raise ValueError(f"config: mode={cfg['mode']!r} must be one of {', '.join(MODES)}")
+    sig = cfg.get("signals", {})
+    if not isinstance(sig, dict):
+        raise ValueError("config: signals must be an object {signal: profile or null}")
+    for s, p in sig.items():
+        if s not in SIGNALS + LIVE:
+            raise ValueError(f"config: unknown signal {s!r} (known: {', '.join(SIGNALS + LIVE)})")
+        if p is not None and p not in names and not (s in LIVE and p == STAY):
+            raise ValueError(f"config: signal {s!r} goes to {p!r}, which is not a profile (null turns it off"
+                             + (', "stay" keeps the PC from the away profile)' if s in LIVE else ")"))
     for key in ("default_profile", "away_profile"):
         if cfg[key] not in names:
             raise ValueError(f"config: {key}={cfg[key]!r} is not a profile")
+    if not isinstance(cfg["rules"], list):
+        raise ValueError("config: rules must be a list")
     for r in cfg["rules"]:
-        if r["profile"] not in names:
-            raise ValueError(f"config: rule for unknown profile {r['profile']!r}")
+        if not isinstance(r, dict) or r.get("profile") not in names:
+            raise ValueError(f"config: rule for unknown profile {r.get('profile') if isinstance(r, dict) else r!r}")
+        for k, n in (("prefix", 80), ("path", 260), ("hours", 11), ("days", 3)):
+            _texts(r.get(k, []), f"rule {k} of {r['profile']!r}", n)
+        for h in r.get("hours", []):
+            if not isinstance(h, str) or not HOURS_RE.match(h):
+                raise ValueError(f"config: rule hours {h!r} must look like \"21:00-23:30\"")
+        for d in r.get("days", []):
+            if d not in DAYS:
+                raise ValueError(f"config: rule day {d!r} must be one of {', '.join(DAYS)}")
+        if not any(r.get(k) for k in ("prefix", "path", "hours", "days")):
+            raise ValueError(f"config: a rule for {r['profile']!r} needs prefix, path, hours or days")
     for keys, lo, hi, required in BOUNDS:
         v = cfg
         for k in keys:
@@ -64,20 +119,76 @@ def load_config(path: str = CONFIG) -> dict:
         if v is None and not required:
             continue
         _num(v, ".".join(keys), lo, hi)
-    for p, v in (cfg.get("monitor", {}).get("interval_s_by_profile") or {}).items():
+    by = cfg.get("monitor", {}).get("interval_s_by_profile") or {}
+    if not isinstance(by, dict):
+        raise ValueError("config: monitor.interval_s_by_profile must be an object {profile: seconds}")
+    for p, v in by.items():
         _num(v, f"monitor.interval_s_by_profile.{p}", 1, 600)
+    for sect, lists, flag in (("calm", ("apps", "never"), "auto"), ("learn", ("never",), "on")):
+        c = cfg.get(sect, {})
+        if not isinstance(c, dict):
+            raise ValueError(f"config: {sect} must be an object")
+        for k in lists:
+            _texts(c.get(k, []), f"{sect}.{k}", 80)
+        if c.get(flag, 1) not in (0, 1):  # 0 / 1 or false / true
+            raise ValueError(f"config: {sect}.{flag} must be 0 / 1 (off / on)")
+    notes = cfg.get("notes", {})
+    if not isinstance(notes, dict):
+        raise ValueError("config: notes must be an object of lists")
+    for k, v in notes.items():
+        _texts(v, f"notes.{k}", 2000)
     return cfg
 
 
-def match_profiles(cfg: dict, names: set, paths: set = frozenset()) -> dict:
-    """profile -> sorted process names that trigger it. A rule matches lower-case exe names by "prefix" and/or full
-    lower-case image paths by "path" (folder prefixes, e.g. game libraries)."""
+def _texts(v, where: str, longest: int) -> None:
+    """A list of texts, each 1..longest characters."""
+    if not isinstance(v, list) or not all(isinstance(x, str) and 0 < len(x) <= longest for x in v):
+        raise ValueError(f"config: {where} must be a list of texts (up to {longest} characters each)")
+
+
+def acting(cfg: dict) -> bool:
+    """False in observe mode (no plan, calm or service change). A config without "mode" acts, as before."""
+    return cfg.get("mode", "act") == "act"
+
+
+def plan_of(cfg: dict, profile) -> str | None:
+    """Lower-case plan GUID of a profile, or None: no plan set (the plan is left as it is) or no such profile."""
+    g = cfg["profiles"].get(profile, {}).get("plan")
+    return g.lower() if g else None
+
+
+def in_hours(r: dict, when) -> bool:
+    """True if the rule has no "hours" / "days", or `when` (time.struct_time) falls in them. "22:00-02:00" runs
+    past midnight; its days are the days it starts on."""
+    days, hours = r.get("days") or [], r.get("hours") or []
+    wd, m = when.tm_wday, when.tm_hour * 60 + when.tm_min
+    if not hours:
+        return not days or DAYS[wd] in days
+    for h in hours:
+        a, b = (int(x[:2]) * 60 + int(x[3:]) for x in h.split("-"))
+        if a <= b:
+            if a <= m < b and (not days or DAYS[wd] in days):
+                return True
+        elif (m >= a and (not days or DAYS[wd] in days)) or (m < b and (not days or DAYS[wd - 1] in days)):
+            return True
+    return False
+
+
+def match_profiles(cfg: dict, names: set, paths: set = frozenset(), when=None) -> dict:
+    """profile -> sorted reasons that trigger it. A rule matches lower-case exe names by "prefix" and/or full
+    lower-case image paths by "path" (folder prefixes, e.g. game libraries); "hours" / "days" limit it to those
+    times, and a rule with only hours / days starts its profile in them (reason "time 21:00-23:30")."""
     out: dict = {}
+    when = when or time.localtime()
     for r in cfg["rules"]:
+        if not in_hours(r, when):
+            continue
         pre = tuple(p.lower() for p in r.get("prefix", ()))
         hit = {n for n in names if pre and n.startswith(pre)}
         dirs = tuple(d.lower().rstrip("\\") + "\\" for d in r.get("path", ()))
         hit |= {os.path.basename(p) for p in paths if dirs and p.startswith(dirs)}
+        if not pre and not dirs and (r.get("hours") or r.get("days")):
+            hit = {"time " + (", ".join(r.get("hours") or []) or ", ".join(r.get("days")))}
         if hit:
             out.setdefault(r["profile"], set()).update(hit)
     return {p: sorted(v) for p, v in out.items()}
@@ -97,7 +208,8 @@ def decide(cfg: dict, active: set, last_seen: dict, now: float, away: bool, over
         if override not in cfg["profiles"]:
             raise ValueError(f"override to unknown profile {override!r}")
         return override
-    held = {p for p, t in last_seen.items() if now - t < cfg["hold_s"]}
+    held = set(active) | {p for p, t in last_seen.items() if now - t < cfg["hold_s"]}  # active ones even at hold 0
+    held &= cfg["profiles"].keys()  # a profile removed from the config while it was held
     if held:
         return max(held, key=lambda p: cfg["profiles"][p]["priority"])
     return cfg["away_profile"] if away else cfg["default_profile"]
@@ -124,6 +236,7 @@ _K32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, wt.DWORD, wt.LPWSTR
 
 _PATHS: dict = {}  # (pid, exe name) -> lower-case image path or None: a process's path never changes
 LAST_PROCS: list = []  # [(pid, lower-case exe name)] of the latest snapshot (the agent's calm step uses it)
+LAST_PARENTS: dict = {}  # pid -> parent pid, same snapshot (calm: children of a calmed app)
 
 
 def process_snapshot(with_paths: bool = False) -> tuple[set, set]:
@@ -133,7 +246,7 @@ def process_snapshot(with_paths: bool = False) -> tuple[set, set]:
     snap = _K32.CreateToolhelp32Snapshot(0x2, 0)
     if not snap or snap == ctypes.c_void_p(-1).value:
         raise OSError("CreateToolhelp32Snapshot failed")
-    names, procs = set(), []
+    names, procs, parents = set(), [], {}
     try:
         e = _PE32()
         e.dwSize = ctypes.sizeof(_PE32)
@@ -142,11 +255,12 @@ def process_snapshot(with_paths: bool = False) -> tuple[set, set]:
             n = e.szExeFile.lower()
             names.add(n)
             procs.append((e.th32ProcessID, n))
+            parents[e.th32ProcessID] = e.th32ParentProcessID
             ok = _K32.Process32NextW(snap, ctypes.byref(e))
     finally:
         _K32.CloseHandle(snap)
-    global LAST_PROCS
-    LAST_PROCS = procs
+    global LAST_PROCS, LAST_PARENTS
+    LAST_PROCS, LAST_PARENTS = procs, parents
     paths = set()
     if with_paths:
         buf = ctypes.create_unicode_buffer(1024)

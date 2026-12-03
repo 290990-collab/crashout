@@ -15,6 +15,8 @@ New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item $src "$bin\PcOptMonitor.cs" -Force
 # the service script CRASHOUT runs with UAC (Health ▸ A) must sit where only an admin can change it
 Copy-Item (Join-Path (Split-Path $src) 'servizi_audio.ps1') "$bin\servizi_audio.ps1" -Force
+# the script that hands approved administrator actions to the monitor (AI tab ▸ S), also run by CRASHOUT with UAC
+Copy-Item (Join-Path (Split-Path $src) 'admin_queue.ps1') "$bin\admin_queue.ps1" -Force
 "SHA256 sorgente compilato: " + (Get-FileHash "$bin\PcOptMonitor.cs").Hash
 & $csc /nologo /optimize+ /platform:x64 /target:winexe /r:System.Web.Extensions.dll /r:System.ServiceProcess.dll "/out:$bin\PcOptMonitor.exe" "$bin\PcOptMonitor.cs"
 if ($LASTEXITCODE -ne 0) { throw "compilazione fallita ($LASTEXITCODE)" }

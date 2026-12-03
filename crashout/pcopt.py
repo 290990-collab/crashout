@@ -19,6 +19,8 @@ import pcopt_edit as ed  # noqa: E402
 import pcopt_health as hl  # noqa: E402
 import pcopt_export as ex  # noqa: E402
 import pcopt_inventory as inv  # noqa: E402
+import pcopt_live as live  # noqa: E402
+import pcopt_review as rv  # noqa: E402
 import pcopt_theme as th  # noqa: E402
 from rich.console import Console, Group  # noqa: E402
 from rich.live import Live  # noqa: E402
@@ -147,7 +149,7 @@ class _REC(ctypes.Structure):
 class ConsoleInput:
     """Reads key and mouse-wheel events with ReadConsoleInputW. Turns QuickEdit off while open (otherwise the console
     keeps the mouse for text selection) and restores the previous mode on exit."""
-    KEYS = {0x09: "tab", 0x0D: "enter", 0x1B: "esc", 0x21: "pgup", 0x22: "pgdn", 0x24: "home", 0x25: "left", 0x26: "up",
+    KEYS = {0x08: "backspace", 0x2E: "delete", 0x09: "tab", 0x0D: "enter", 0x1B: "esc", 0x21: "pgup", 0x22: "pgdn", 0x24: "home", 0x25: "left", 0x26: "up",
             0x27: "right", 0x28: "down"}
 
     def __enter__(self):
@@ -236,22 +238,32 @@ def tab_overview(cfg, st, plans, cpu, g, consumi, dsk, ts, cw):
         p = st["profile"]
         label = cfg["profiles"].get(p, {}).get("label", p)  # a profile just removed from the config: no crash
         trig = [n for v in st["matched"].values() for n in v]
-        rows(t, ("Active", Text(label, style=f"bold {th.PROFILE.get(p, th.FG)}")),
+        rows(t, ("Active", Text(label, style=f"bold {th.profile_color(p)}")),
              ("Mode", th.segments(["auto", "manual"], "manual" if st["override"] else "auto")),
              ("Plan", plans.get(st["plan"], "?")), ("Since", hm(st["since"])))
         if trig:
             rows(t, ("Started by", trig))
+        lv = st.get("live") or {}
+        if lv:  # live signals holding now; "stay" ones keep the away profile off
+            tg = live.targets(cfg)
+            rows(t, ("Signals", [Text(f"{s}: {d}") + th.dim("   keeps the PC from away" if tg.get(s) == core.STAY
+                                                            else "") for s, d in sorted(lv.items())]))
     else:
         rows(t, ("Active", Text("agent not running", style=th.BAD)))
 
-    want = cfg["profiles"].get(st["profile"], {}).get("plan", "").lower() if agent_ok else ""
-    plan_ok = st["plan"] == want if want else None
+    want = core.plan_of(cfg, st["profile"]) if agent_ok else None
+    observe = bool(st) and st.get("mode") == "observe"
+    plan_ok = None if observe or not want else st["plan"] == want
     mon_ts = consumi[0]
     mon_ok = mon_ts is not None and time.time() - time.mktime(time.strptime(mon_ts, "%Y-%m-%d %H:%M:%S")) < 150
     s = right.table("left", "left", span=[1, 4])
+    plan_txt = ("matches profile" if plan_ok else "changed by hand" if plan_ok is False else
+                "not changed (observe)" if observe else "not set by the profile" if agent_ok and not want else "unknown")
     rows(s, ("Agent", th.lit(agent_ok, "running" if agent_ok else "stopped")),
+         ("Actions", th.lit(None, "observe only: nothing is changed") if observe else
+          th.lit(True, "on") if agent_ok else th.lit(None, "unknown")),
          ("Monitor", th.lit(mon_ok, "logging" if mon_ok else "no data")),
-         ("Plan", th.lit(plan_ok, "matches profile" if plan_ok else "changed by hand" if plan_ok is False else "unknown")),
+         ("Plan", th.lit(plan_ok, plan_txt)),
          ("Tailscale", th.lit(ts[0], ts[1])))
     if st and st.get("calmed"):
         rows(s, ("Calmed", f"{st['calmed']} processes"))
@@ -302,26 +314,28 @@ def tab_profiles(editor, st, plans, order, cw):
     rows(m, ("Mode", th.segments(["auto", "manual"], "manual" if st and st["override"] else "auto")))
     t = c.table("left", "left", "left", "right", "left", head=["key", "profile", "plan", "apps", ""])
     for i, p in enumerate(order, 1):
-        g = cfg["profiles"][p]["plan"].lower()
+        g = core.plan_of(cfg, p)
         n = sum(len(r.get("prefix", [])) + len(r.get("path", [])) for r in cfg["rules"] if r["profile"] == p)
         sel = i - 1 == editor.sel["Profiles"]
-        color = th.PROFILE.get(p, th.FG)
+        color = th.profile_color(p)
         t.add_row(Text(("▸ " if sel else "  ") + str(i), style=th.ACCENT if sel else th.FG),
                   Text(cfg["profiles"][p]["label"], style=f"bold {color}" if sel else color),
-                  plans.get(g) or Text(f"missing {g[:8]}", style=th.BAD), str(n) if n else th.dim("-"),
+                  th.dim("not changed") if g is None else plans.get(g) or Text(f"missing {g[:8]}", style=th.BAD),
+                  str(n) if n else th.dim("-"),
                   th.lit(True, "active") if st and st["profile"] == p else "")
     return Group(th.section("Profiles", Group(m, Text(""), t)), editor.profiles_extra(c))
 
 
-def tab_history(plans, cw):
+def tab_history(plans, cw, cfg=None):
     c = th.Cols(cw, HI, mins=[14, 9, 9, 12, 14])
     t = c.table("left", "left", "left", "left", "left", head=["when", "from", "to", "why", "plan"])
     rows_ = [e for e in reversed(core.recent_transitions(200)) if e["from"]][:40]  # an agent start is no switch
     for e in rows_:
-        t.add_row(th.dim(e["ts"][5:16]), Text(e["from"], style=th.PROFILE.get(e["from"], th.FG)),
-                  Text(e["to"], style=th.PROFILE.get(e["to"], th.FG)),
+        t.add_row(th.dim(e["ts"][5:16]), Text(cfg_label(e["from"], cfg), style=th.profile_color(e["from"])),
+                  Text(cfg_label(e["to"], cfg), style=th.profile_color(e["to"])),
                   ", ".join("manual" if w == "override" else w for w in e["why"]) or th.dim("-"),
-                  plans.get(e["plan"], e["plan"][:8]) + ("" if e["applied"] else " (kept)"))
+                  plans.get(e["plan"], str(e["plan"])[:8]) +
+                  (" (observe)" if e.get("observe") else "" if e["applied"] else " (kept)"))
         if e.get("calmed"):  # apps calmed while the "from" profile ran
             t.add_row("", "", "", th.dim("calmed: " + ", ".join(x.removesuffix(".exe") for x in e["calmed"])), "")
     return th.section("Profile switches", t if rows_ else th.dim("none yet"))
@@ -384,7 +398,7 @@ def tab_health(cfg, health, changes, audio, cw):
 PERIODS = [("1", 1, "1 day"), ("7", 7, "7 days"), ("t", 14, "2 weeks"), ("m", 30, "1 month"), ("y", 90, "3 months")]
 
 
-def tab_report(data, days, cw):
+def tab_report(data, days, cw, cfg=None):
     wide = cw >= 96
     c = th.Cols(cw, RP if wide else [34, 22, 22, 22])
     n = len(c.w)
@@ -415,15 +429,19 @@ def tab_report(data, days, cw):
             t.add_row(th.dim("  " + name), th.dim(f"{cc:.2f}"), *blank[:-1], th.dim(f"{w:.0f}"))
         t.add_row(th.dim("kernel and drivers"), th.dim(f"{p['kernel']:.2f}"), *blank)
         note = f"{p['hours']:.1f} h   CPU {p['busy']:.1f} %   RAM {p['ram_gb']:.1f} GB   {p['n']} processes"
-        parts.append(th.section(cfg_label(p["name"]), t, note))
+        parts.append(th.section(cfg_label(p["name"], cfg), t, note))
     return Group(*parts)
 
 
-def cfg_label(p):
+def cfg_label(p, cfg=None):
+    """A profile as every tab names it: its label (a profile no longer in the config, or the monitor's own names
+    for "agent stopped" / "unknown", by name)."""
+    if cfg and p in cfg["profiles"]:
+        return cfg["profiles"][p]["label"]
     return {"agente_fermo": "agent stopped", "sconosciuto": "unknown"}.get(p, p)
 
 
-TABS = ["Overview", "Health", "Profiles", "History", "Report", "Settings"]
+TABS = ["Overview", "Health", "Profiles", "History", "Report", "AI", "Settings"]
 
 
 def tab_bar(cur, cw):
@@ -443,14 +461,18 @@ def tab_bar(cur, cw):
     return t, spans
 
 
-KEYS = {"Overview": [[("1-5", "force a profile"), ("A", "auto")], [("↑↓", "scroll")]],
+KEYS = {"Overview": [[("1-5", "force a profile"), ("A", "auto")], [("↑↓", "scroll")],
+                     [("Settings ▸ Actions", "act / observe")]],
         "Health": [[("R", "check again")], [("I", "mark changes seen")], [("A", "update audio services")],
                    [("↑↓", "scroll")]],
-        "Profiles": [[("↑↓", "select"), ("1-5", "force"), ("A", "auto")],
+        "Profiles": [[("↑↓", "select"), ("1-5", "force a profile"), ("A", "auto")],
                      [("P", "plan"), ("N", "add app"), ("X", "remove")], [("C", "calm"), ("L", "calm apps")],
+                     [("G", "signals"), ("+", "new profile"), ("Del", "remove profile")],
                      [("S", "save"), ("U", "undo")]],
         "History": [[("↑↓", "scroll")]],
-        "Report": [[("1 7 T M Y", "period")], [("E", "export for AI")], [("↑↓", "scroll")]],
+        "Report": [[("1 7 T M Y", "period")], [("E", "export for AI (then the AI tab)")], [("↑↓", "scroll")]],
+        "AI": [[("↑↓ PgUp PgDn", "select"), ("Space", "toggle"), ("A", "all / none")],
+               [("S", "apply selected"), ("D", "discard")], [("I", "paste from clipboard"), ("Z", "undo admin")]],
         "Settings": [[("↑↓", "select"), ("+ −", "change")], [("S", "save"), ("U", "undo")]]}
 EDIT_TABS = ("Profiles", "Settings")  # ↑↓ select there instead of scrolling
 REPORT_DAYS = {k: d for k, d, _ in PERIODS}
@@ -538,6 +560,7 @@ def main():
     window_identity()
     last_frame = None
     editor = ed.Editor(cfg, order)
+    review, next_scan = rv.Review(), 0.0
     health = hl.Health()
     inv_c = Cached(lambda: inv.visible()[:5], 5)
     svc_c, svc_mtime = Cached(inv.audio_services, 30), None  # registry scan ≈ 10 ms, only on Health / Profiles
@@ -549,6 +572,11 @@ def main():
             cw = th.content_width(w)
             margin = (w - cw) // 2  # the whole interface is one centred column
             audio = {}
+            if time.monotonic() >= next_scan:  # a crashout-proposal* file saved in Downloads
+                next_scan = time.monotonic() + 5
+                scan_msg = review.poll()
+                if scan_msg:
+                    msg = scan_msg
             sync_msg = editor.sync()  # config.json edited outside the console
             if sync_msg:
                 msg, cfg = sync_msg, editor.saved
@@ -559,8 +587,12 @@ def main():
                     if m != svc_mtime:  # services.json rewritten (the UAC prompt was approved): look again now
                         svc_mtime, svc_c.t = m, -1e9
                 audio = (svc_c.get() or {}) if name == "Health" else {}
-                if editor.picker and name in EDIT_TABS:
+                if editor.prompt and name in EDIT_TABS:
+                    body = editor.prompt_view(cw)
+                elif editor.picker and name in EDIT_TABS:
                     body = editor.picker_view(cw)
+                elif name == "AI":
+                    body = review.view(editor.saved, cw)
                 elif name == "Settings":
                     body = editor.settings_view(cw)
                 elif name == "Overview":
@@ -572,11 +604,11 @@ def main():
                 elif name == "Profiles":
                     body = tab_profiles(editor, st, plans, order, cw)
                 elif name == "History":
-                    body = tab_history(plans, cw)
+                    body = tab_history(plans, cw, cfg)
                 else:
                     if report[0] is None:
                         report = (rep.report_data(report[1]), report[1])
-                    body = tab_report(*report, cw)
+                    body = tab_report(*report, cw, cfg)
             except Exception as e:  # noqa: BLE001
                 body = th.section(name, Text(f"Cannot show this tab: {type(e).__name__}: {e}", style=th.BAD))
             lines = console.render_lines(Padding(body, (1, 0, 0, 0)), console.options.update(width=cw, height=None),
@@ -617,45 +649,59 @@ def main():
                         if abs(y - bar_row) <= 1 and hit:
                             tab = hit[0]
                         continue
-                    used = False
-                    if name in EDIT_TABS and k not in ("left", "right", "tab", "q"):
-                        used, m = editor.key(k, name, plans)
-                        if used:
-                            msg = m or msg
-                            cfg = editor.saved
-                    if used:
-                        pass
-                    elif k in ("left", "right", "tab"):
-                        tab = (tab + (-1 if k == "left" else 1)) % len(TABS)
-                    elif k in SCROLL:
-                        offsets[tab] = max(offsets[tab] + SCROLL[k](view_h), 0)
-                    elif k in ("q", "esc"):
-                        if editor.ask_quit():
-                            return
-                        msg = "Unsaved changes: S saves, Q again quits without saving"
-                    else:
-                        msg = handle_key(k, name, cfg, order, msg)
-                        if name == "Health" and k == "i" and inv_c.get():
-                            seen = core.read_json(inv.SEEN) or {}
-                            seen["hidden"] = (seen.get("hidden", []) + [inv.key(x) for x in inv_c.get()])[-500:]
-                            core.write_json(inv.SEEN, seen)
-                            inv_c = Cached(lambda: inv.visible()[:5], 5)
-                            msg = "Changes marked as seen"
-                        if name == "Health" and k == "a" and pending:
-                            msg = inv.apply_audio_services([n for n, _ in audio["new"]], audio["missing"])
-                        if name == "Health" and k == "r":
-                            health.refresh(force=True)
-                            msg = "Checking"
-                        if name == "Report" and k == "e":
-                            health.refresh()
-                            path = ex.export(cfg, health, hl.sensors_summary(hl.hwinfo()),
-                                             report[1] if report[1] >= 7 else 14)
-                            msg = f"Saved {os.path.basename(path)}, {os.path.getsize(path) / 1024:.0f} KB. " \
-                                  "Read it before sharing"
-                        if name == "Report" and k in REPORT_DAYS:
-                            report = (None, REPORT_DAYS[k])
-                            offsets[tab] = 0
+                    try:  # a failing key action shows its error instead of closing the console
+                        quit_, msg, tab, inv_c, report = on_key(k, name, tab, msg, cfg, order, plans, editor, review,
+                                                                health, inv_c, audio, pending, report, offsets, view_h)
+                    except Exception as e:  # noqa: BLE001
+                        quit_, msg = False, f"{type(e).__name__}: {e}"
+                    cfg = editor.saved
+                    if quit_:
+                        return
                 break
+
+
+def on_key(k, name, tab, msg, cfg, order, plans, editor, review, health, inv_c, audio, pending, report, offsets,
+           view_h):
+    """One key on tab `name`; returns (quit, message, tab, inv_c, report)."""
+    used = False
+    if name == "AI" and (review.undoing is not None or k not in ("left", "right", "tab", "q", "esc")):
+        used, m = review.key(k, editor)  # Esc in the undo list cancels it, elsewhere it quits
+        msg = m or msg
+    elif name in EDIT_TABS and (editor.prompt or editor.picker or k not in ("left", "right", "tab", "q")):
+        # an open list or name prompt takes every key: Q / Tab do not act behind it (Esc closes it)
+        used, m = editor.key(k, name, plans)
+        msg = m or msg
+    if used:
+        pass
+    elif k in ("left", "right", "tab"):
+        tab = (tab + (-1 if k == "left" else 1)) % len(TABS)
+    elif k in SCROLL:
+        offsets[tab] = max(offsets[tab] + SCROLL[k](view_h), 0)
+    elif k in ("q", "esc"):
+        if editor.ask_quit():
+            return True, msg, tab, inv_c, report
+        msg = "Unsaved changes: S saves, Q again quits without saving"
+    else:
+        msg = handle_key(k, name, cfg, order, msg)
+        if name == "Health" and k == "i" and inv_c.get():
+            seen = core.read_json(inv.SEEN) or {}
+            seen["hidden"] = (seen.get("hidden", []) + [inv.key(x) for x in inv_c.get()])[-500:]
+            core.write_json(inv.SEEN, seen)
+            inv_c = Cached(lambda: inv.visible()[:5], 5)
+            msg = "Changes marked as seen"
+        if name == "Health" and k == "a" and pending:
+            msg = inv.apply_audio_services([n for n, _ in audio["new"]], audio["missing"])
+        if name == "Health" and k == "r":
+            health.refresh(force=True)
+            msg = "Checking"
+        if name == "Report" and k == "e":
+            health.refresh()
+            path = ex.export(cfg, health, hl.sensors_summary(hl.hwinfo()), report[1] if report[1] >= 7 else 14)
+            msg = f"Saved {os.path.basename(path)}, {os.path.getsize(path) / 1024:.0f} KB. Read it before sharing"
+        if name == "Report" and k in REPORT_DAYS:
+            report = (None, REPORT_DAYS[k])
+            offsets[tab] = 0
+    return False, msg, tab, inv_c, report
 
 
 SCROLL = {"up": lambda h: -1, "down": lambda h: 1, "wheel_up": lambda h: -3, "wheel_down": lambda h: 3,
@@ -670,6 +716,8 @@ def handle_key(k, name, cfg, order, msg):
         return "Mode auto"
     if name in ("Profiles", "Overview") and k.isdigit() and 1 <= int(k) <= len(order):
         p = order[int(k) - 1]
+        if p not in cfg["profiles"]:  # added in the Profiles tab and not saved yet: the agent does not know it
+            return f"Profile {p} is not saved yet: S saves it, then it can be forced"
         core.write_json(core.OVERRIDE, {"profile": p})
         return f"Mode manual: {cfg['profiles'][p]['label']}"
     return msg

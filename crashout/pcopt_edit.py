@@ -18,6 +18,7 @@ from rich.text import Text
 import pcopt_calm as calm
 import pcopt_core as core
 import pcopt_learn as learn
+import pcopt_live as live
 import pcopt_settings as cs
 import pcopt_theme as th
 
@@ -104,6 +105,34 @@ def window_apps():
     return sorted(names - SKIP_APPS)
 
 
+def services_of(svc, p, trig) -> list | None:
+    """[(service, tied to the profile)] that services.json runs for profile p: "@p" triggers, and services started by
+    one of the profile's apps (exe triggers). A service started only by apps of no profile is shown under the
+    profile most services are tied to (the one the on-demand set-up was made for). None if the profile has nothing
+    to do with services (no list shown); [] for the audio profile without services.json ("always running": the
+    on-demand set-up was not made)."""
+    if not svc:
+        return [] if p == "audio" else None
+    pre = tuple(x.lower() for x in trig)
+    rules = {n: [str(x).lower() for x in (tr if isinstance(tr, list) else [tr])]
+             for n, tr in (svc.get("services") or {}).items()}
+    ties: dict = {}
+    for tr in rules.values():
+        for x in tr:
+            if x.startswith("@"):
+                ties[x[1:]] = ties.get(x[1:], 0) + 1
+    home = max(sorted(ties), key=lambda k: ties[k]) if ties else None
+    out = []
+    for n, tr in rules.items():
+        if "@" + p in tr:
+            out.append((n, True))
+        elif pre and any(not x.startswith("@") and x.startswith(pre) for x in tr):
+            out.append((n, False))
+        elif p == home and not any(x.startswith("@") for x in tr):
+            out.append((n, False))
+    return out or None
+
+
 # ---------------- editor ----------------
 class _Every:
     """fn() at most every `every` seconds."""
@@ -129,6 +158,7 @@ class Editor:
         self.outside = False      # config.json changed outside while there were unsaved changes
         self.sel = {"Settings": 0, "Profiles": 0}
         self.picker = None        # (title, items, index, on_pick) while choosing from a list
+        self.prompt = None        # (title, text, on_done) while typing a name
         self.cpu = cs.CpuWatch()
         self.cpu.read()
         self.calib = None
@@ -157,8 +187,7 @@ class Editor:
         except (OSError, ValueError, KeyError):
             return False
         self.saved, self.draft, self.outside = cfg, copy.deepcopy(cfg), False
-        self.order[:] = sorted(cfg["profiles"], key=lambda p: -cfg["profiles"][p]["priority"])
-        self.sel["Profiles"] = min(self.sel["Profiles"], len(self.order) - 1)
+        self._reorder()
         return True
 
     def sync(self):
@@ -199,6 +228,32 @@ class Editor:
         body = Group(t if items else th.dim("nothing to choose"), Text(""), th.dim("Enter choose   Esc cancel"))
         return th.section(title, body)
 
+    def prompt_view(self, cw=100):
+        title, text, _ = self.prompt
+        body = Group(Text("> ") + Text(text, style=f"bold {th.FG}") + Text("_", style=th.ACCENT), Text(""),
+                     th.dim("letters and _ (space = _), at most 20   Backspace delete   Enter create   Esc cancel"))
+        return th.section(title, body)
+
+    def _reorder(self, select=None):
+        """The profile list follows the draft (a profile added or removed before S); select: keep it selected."""
+        self.order[:] = sorted(self.draft["profiles"], key=lambda q: -self.draft["profiles"][q]["priority"])
+        if select in self.order:
+            self.sel["Profiles"] = self.order.index(select)
+        self.sel["Profiles"] = max(0, min(self.sel["Profiles"], len(self.order) - 1))
+
+    def _new_profile(self, name):
+        """A new profile just below the selected one: no plan (the plan is left alone), no calm, no apps yet."""
+        name = name.strip("_")
+        if not name:
+            return "No name: nothing created"
+        if name in self.draft["profiles"] or name == core.STAY:
+            return f"{name!r} exists already or is reserved: choose another name"
+        below = self.draft["profiles"][self.order[self.sel["Profiles"]]]["priority"] - 1 if self.order else 10
+        self.draft["profiles"][name] = {"label": name.replace("_", " ").capitalize()[:40],
+                                        "priority": max(-1000, below)}
+        self._reorder(name)
+        return f"Profile {name} added: N adds apps, P sets a plan, G a signal (S to save)"
+
     def settings_view(self, cw=100):
         if self.calib is None:
             self.calib = cs.calibration() or {}
@@ -207,7 +262,7 @@ class Editor:
         cpu, (mon, times, disk) = self._cpu_c.get(), self._disk_c.get()
         self._times = times
         t = c.table("left", "right", "left", "left")
-        for i, (path, label, unit, _) in enumerate(cs.FIELDS):
+        for i, (path, label, unit, _) in enumerate(cs.fields(d)):
             v, v0 = cs.get(d, path), cs.get(s, path)
             sel = i == self.sel["Settings"]
             shown = cs.shown(path, v)
@@ -252,8 +307,11 @@ class Editor:
         lst = core.read_json(learn.FILE) or {}
         old = learn.stale(self.draft, lst, time.time())
         t = c.table("left", "left", span=[2, 3])
-        f = plan_facts(prof["plan"].lower())
-        if f:
+        g = core.plan_of(self.draft, p)
+        f = plan_facts(g) if g else None
+        if g is None:
+            t.add_row(th.dim("Plan"), th.dim("not changed by this profile (P sets one)"))
+        elif f:
             dur = lambda s: "never" if not s else f"{s // 60} min" if s >= 60 else f"{s} s"  # noqa: E731
             facts = [("CPU", f"{f.get('cpu_min', '?')}-{f.get('cpu_max', '?')} %"),
                      ("screen off", dur(f.get("screen_s", 0))), ("disk off", dur(f.get("disk_s", 0))),
@@ -276,24 +334,32 @@ class Editor:
         t.add_row("", "")
         self._rows(t, "Apps", [Text(x) + (th.dim("   unused for 60 days") if x in old else Text("")) for x in trig])
         never = self.draft.get("learn", {}).get("never", [])
-        got = sorted(x for x, a in lst.get("apps", {}).items() if a["profile"] == p and x not in never)
+        got = sorted(x for x, a in lst.get("apps", {}).items()
+                     if learn.profile_of(self.draft, a) == p and x not in never)
         if got:
             t.add_row("", "")
             self._rows(t, "Learned", got)
-        if p == "audio":
+        sig = [s for s, q in learn.signal_map(self.draft).items() if q == p]
+        if sig:
             t.add_row("", "")
-            svc = core.read_json(SVC_FILE)
-            if svc:
-                a = self.audio() or {}
-                gone = set(a.get("missing", []))
-                items = []
-                for n, tr in svc.get("services", {}).items():
-                    tag = Text("   not installed", style=th.WARN) if n in gone else \
-                        th.dim("   with its app") if "@audio" not in tr else Text("")
-                    items.append(Text(n) + tag)
-                self._rows(t, "Services", items)
-            else:
-                self._rows(t, "Services", [th.dim("always running")])
+            self._rows(t, "Learns apps", [Text(learn.WHY[s]) + th.dim(f"   {s}") for s in sig])
+        lv = [s for s, q in live.targets(self.draft).items() if q == p]
+        if lv:
+            t.add_row("", "")
+            self._rows(t, "Starts while", [Text(live.WHY[s]) + th.dim(f"   {s}") for s in lv])
+        hours = [(", ".join(r.get("hours") or ["all day"]) + ("   " + " ".join(r["days"]) if r.get("days") else ""))
+                 + ("   with its apps" if r.get("prefix") or r.get("path") else "")
+                 for r in self.draft["rules"] if r["profile"] == p and (r.get("hours") or r.get("days"))]
+        if hours:
+            t.add_row("", "")
+            self._rows(t, "Hours", [Text(h) for h in hours])
+        mine = services_of(core.read_json(SVC_FILE), p, trig)
+        if mine is not None:
+            t.add_row("", "")
+            gone = set((self.audio() or {}).get("missing", []))
+            self._rows(t, "Services", [Text(n) + (Text("   not installed", style=th.WARN) if n in gone else
+                                                  th.dim("   with its app") if not tied else Text(""))
+                                       for n, tied in mine] or [th.dim("always running")])
         t.add_row("", "")
         if prof.get("calm"):
             manual, auto, _ = self._calm_lists()
@@ -309,6 +375,19 @@ class Editor:
     # ---- keys ----
     def key(self, k, tab, plans):
         """Handles k on the Settings / Profiles tab; returns (consumed, message)."""
+        if self.prompt:  # typing a name: every key goes to it
+            title, text, on_done = self.prompt
+            if k == "enter":
+                self.prompt = None
+                return True, on_done(text)
+            if k == "esc":
+                self.prompt = None
+            elif k == "backspace":
+                self.prompt = (title, text[:-1], on_done)
+            elif isinstance(k, str) and len(k) == 1 and (k.isascii() and (k.isalpha() or k in "_ ")) \
+                    and len(text) < 20:
+                self.prompt = (title, text + ("_" if k == " " else k.lower()), on_done)
+            return True, ""
         if self.picker:
             title, items, i, on_pick = self.picker
             if k in ("up", "down"):
@@ -319,7 +398,8 @@ class Editor:
             elif k == "esc":
                 self.picker = None
             return True, ""
-        n = len(cs.FIELDS) if tab == "Settings" else len(self.order)
+        n = len(cs.fields(self.draft)) if tab == "Settings" else len(self.order)
+        self.sel[tab] = min(self.sel[tab], n - 1)  # the list can get shorter (a profile removed)
         if k in ("up", "down"):
             self.sel[tab] = (self.sel[tab] + (1 if k == "down" else -1)) % n
             return True, ""
@@ -341,7 +421,7 @@ class Editor:
             self.draft, self.outside = copy.deepcopy(self.saved), False
             return True, "Changes dropped (config.json on disk is not valid: the console keeps the last good one)"
         if tab == "Settings" and k in ("+", "-", "="):
-            path = cs.FIELDS[self.sel[tab]][0]
+            path = cs.fields(self.draft)[self.sel[tab]][0]
             cs.put(self.draft, path, cs.step(path, cs.get(self.draft, path), -1 if k == "-" else 1))
             return True, ""
         if tab == "Profiles":
@@ -350,10 +430,15 @@ class Editor:
                 guids = sorted(plans)
                 if not guids:
                     return True, "No power plans found (powercfg /list)"
-                cur = self.draft["profiles"][p]["plan"].lower()
-                nxt = guids[(guids.index(cur) + 1) % len(guids)] if cur in guids else guids[0]
-                self.draft["profiles"][p]["plan"] = nxt
-                return True, f"{self.draft['profiles'][p]['label']}: {plans[nxt]}"
+                cur = core.plan_of(self.draft, p)
+                cycle = guids + [None]  # None: this profile does not change the plan
+                nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else guids[0]
+                prof = self.draft["profiles"][p]
+                if nxt is None:
+                    prof.pop("plan", None)
+                else:
+                    prof["plan"] = nxt
+                return True, f"{prof['label']}: {plans[nxt] if nxt else 'plan not changed'} (S to save)"
             if k == "n":
                 taken = {x for r in self.draft["rules"] for x in r.get("prefix", [])}
                 self.picker = (f"Add an open app to {self.draft['profiles'][p]['label']}",
@@ -366,18 +451,34 @@ class Editor:
             if k == "l":
                 self._calm_picker(0, window_apps())
                 return True, ""
+            if k == "g":
+                self._signal_picker(0)
+                return True, ""
+            if k == "+":
+                self.prompt = ("New profile: its name", "", self._new_profile)
+                return True, ""
+            if k == "delete":
+                try:
+                    import pcopt_proposal as pr
+                    pr.remove_profile(self.draft, p)
+                except ValueError as e:
+                    return True, f"Not removed: {e}"
+                self._reorder()
+                return True, f"Profile {p} removed with its apps and signals (S to save, U to undo)"
             if k == "x":
                 trig = [x for r in self.draft["rules"] if r["profile"] == p for x in r.get("prefix", []) + r.get("path", [])]
                 never = self.draft.get("learn", {}).get("never", [])
                 trig += [x + LEARNED for x, a in (core.read_json(learn.FILE) or {}).get("apps", {}).items()
-                         if a["profile"] == p and x not in never]
+                         if learn.profile_of(self.draft, a) == p and x not in never]
                 self.picker = (f"Remove an app from {self.draft['profiles'][p]['label']}", trig, 0,
                                lambda a: self._remove(p, a))
                 return True, ""
         return False, ""
 
     def _add(self, p, exe):
-        rule = next((r for r in self.draft["rules"] if r["profile"] == p), None)
+        # a rule limited to hours / days would limit the new app too: it goes to a plain rule of the profile
+        rule = next((r for r in self.draft["rules"] if r["profile"] == p and not r.get("hours") and not r.get("days")),
+                    None)
         if rule is None:
             rule = {"profile": p, "prefix": []}
             self.draft["rules"].append(rule)
@@ -417,17 +518,40 @@ class Editor:
         self._calm_picker(names.index(exe), extra)
         return msg + " (S to save)"
 
+    def _signals(self):
+        """[(signal, what it means, target)]: the learned signals, then the live ones."""
+        m, lv = learn.signal_map(self.draft), live.targets(self.draft)
+        return [(s, learn.WHY[s], m[s]) for s in core.SIGNALS] + [(s, live.WHY[s], lv[s]) for s in core.LIVE]
+
+    def _target(self, t):
+        if t == core.STAY:
+            return "stay (no away profile)"
+        return self.draft["profiles"][t]["label"] if t else "off"
+
+    def _signal_picker(self, i):
+        self.picker = ("Signals   learned: an app goes to the profile   live: while it holds   Enter: next",
+                       [("learn " if s in core.SIGNALS else "live  ") + f"{why}  →  {self._target(t)}"
+                        for s, why, t in self._signals()], i, self._signal_next)
+
+    def _signal_next(self, item):
+        """Enter: the signal goes to the next profile (by priority), then (live signals) stay, then off, then the
+        first again; the list stays open. Every signal is written, so the config says what is on."""
+        sigs = self._signals()
+        i = [why for _, why, _ in sigs].index(item[6:].split("  →  ")[0])
+        s, _, cur = sigs[i]
+        cycle = list(self.order) + ([core.STAY] if s in core.LIVE else []) + [None]
+        nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else cycle[0]
+        self.draft["signals"] = dict({k: t for k, _, t in sigs}, **{s: nxt})
+        self._signal_picker(i)
+        return f"{sigs[i][1]}: {self._target(nxt)} (S to save)"
+
     def _remove(self, p, item):
         if item.endswith(LEARNED):
             exe = item[:-len(LEARNED)]
             self.draft.setdefault("learn", {}).setdefault("never", []).append(exe)
             return f"{exe} forgotten, not learned again (S to save)"
-        for r in self.draft["rules"]:
-            if r["profile"] == p:
-                for k in ("prefix", "path"):
-                    if item in r.get(k, []):
-                        r[k].remove(item)
-        self.draft["rules"] = [r for r in self.draft["rules"] if r.get("prefix") or r.get("path")]
+        import pcopt_proposal as pr
+        pr.remove_app(self.draft, p, item)
         return f"{item} removed (S to save)"
 
     def ask_quit(self):
