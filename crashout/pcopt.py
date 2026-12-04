@@ -246,7 +246,7 @@ def tab_overview(cfg, st, plans, cpu, g, consumi, dsk, ts, cw):
         lv = st.get("live") or {}
         if lv:  # live signals holding now; "stay" ones keep the away profile off
             tg = live.targets(cfg)
-            rows(t, ("Signals", [Text(f"{s}: {d}") + th.dim("   keeps the PC from away" if tg.get(s) == core.STAY
+            rows(t, ("Signals", [Text(f"{s}: {d}") + th.dim("   no away profile" if tg.get(s) == core.STAY
                                                             else "") for s, d in sorted(lv.items())]))
     else:
         rows(t, ("Active", Text("agent not running", style=th.BAD)))

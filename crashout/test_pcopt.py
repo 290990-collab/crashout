@@ -1361,7 +1361,7 @@ class LiveConsole(ObserveConsole):
         Console(file=out, width=120, color_system=None).print(ui.tab_overview(
             cfg, st, {FAST: "Fast"}, 5.0, {"util": None, "mem": None, "memtot": None, "temp": None}, (None, []), [],
             (True, "ok"), 100))
-        self.assertIn("media: video   keeps the PC from away", out.getvalue())
+        self.assertIn("media: video   no away profile", out.getvalue())
         self.assertIn("render: CPU 80 %", out.getvalue())
 
 

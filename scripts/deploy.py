@@ -25,7 +25,8 @@ def sha(path: str) -> str:
 
 def main() -> int:
     t = subprocess.run([sys.executable, "-B", "-m", "unittest", "-q", "test_pcopt"], cwd=SRC,
-                       capture_output=True, text=True, env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     if t.returncode:
         print(t.stderr[-3000:])
         print("tests failed: nothing copied")
