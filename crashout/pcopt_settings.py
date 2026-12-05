@@ -42,11 +42,14 @@ DEFAULTS = {("mode",): "act", ("monitor", "min_ws_mb"): 300, ("monitor", "full_e
 
 
 def fields(cfg) -> list:
-    """FIELDS as this config shows them: the idle setting names the away profile, the Audio sample interval only
-    while there is an audio profile."""
+    """FIELDS as this config shows them: the idle setting names the away profile; a monitor sample interval of
+    its own for each profile that has one in the config (and for a profile named audio, as before), by label."""
     out = []
     for path, label, unit, ch in FIELDS:
-        if path[:2] == ("monitor", "interval_s_by_profile") and path[2] not in cfg["profiles"]:
+        if path[:2] == ("monitor", "interval_s_by_profile"):
+            by = cfg.get("monitor", {}).get("interval_s_by_profile") or {}
+            for p in [q for q in cfg["profiles"] if q in by or q == "audio"]:
+                out.append((path[:2] + (p,), f"Monitor sample in {cfg['profiles'][p]['label']}", unit, ch))
             continue
         if path == ("away_after_s",):
             label = f"{cfg['profiles'].get(cfg['away_profile'], {}).get('label', 'Away')} profile after idle"
@@ -86,7 +89,7 @@ def shown(path, value):
 
 def step(path, value, d):
     """Next/previous choice from the current value."""
-    ch = next(f[3] for f in FIELDS if f[0] == path)
+    ch = next(f[3] for f in FIELDS if f[0] == path or f[0][:2] == path[:2] == ("monitor", "interval_s_by_profile"))
     if value is None:
         return ch[0]
     if isinstance(ch[0], str):  # a word setting: + / − move along the list (an unknown value starts at the first)

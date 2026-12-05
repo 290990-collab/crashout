@@ -260,8 +260,9 @@ def tab_overview(cfg, st, plans, cpu, g, consumi, dsk, ts, cw):
          ("Actions", th.lit(None, "observe only") if observe else
           th.lit(True, "on") if agent_ok else th.lit(None, "unknown")),
          ("Monitor", th.lit(mon_ok, "logging" if mon_ok else "no data")),
-         ("Plan", th.lit(plan_ok, plan_txt)),
-         ("Tailscale", th.lit(ts[0], ts[1])))
+         ("Plan", th.lit(plan_ok, plan_txt)))
+    if ts[1] != "not installed":
+        rows(s, ("Tailscale", th.lit(ts[0], ts[1])))
     if st and st.get("calmed"):
         rows(s, ("Calmed", f"{st['calmed']} processes"))
 
@@ -355,7 +356,8 @@ def tab_health(cfg, health, changes, audio, cw):
     if audio.get("new") or audio.get("missing"):
         s = c.table("left", "right", "left", "left")
         for name, disp in audio.get("new", []):
-            s.add_row(th.lit(None, disp), "", th.dim("new"), th.dim("starts with Windows → start with Audio"))
+            s.add_row(th.lit(None, disp), "", th.dim("new"),
+                      th.dim(f"starts with Windows → start with {cfg_label('audio', cfg)}"))
         for name in audio.get("missing", []):
             s.add_row(th.lit(None, name), "", th.dim("removed"), th.dim("not installed → drop from the list"))
         parts.append(th.section("Audio services", s))
@@ -381,6 +383,8 @@ def tab_health(cfg, health, changes, audio, cw):
             a.add_row(Text(x["app"].removesuffix(".exe"), style=th.FG), f"{x['n']}×", th.dim(x.get("last", "")[5:]),
                       th.dim(f"{x.get('module') or '?'}: {why}" if why else x.get("module") or ""))
         parts.append(th.section("App crashes", a))
+    if not os.path.exists(hl.TAILSCALE):  # not every PC has Tailscale: no section for it
+        return Group(*parts)
     n = c.table("left", "right", "left", "left")
     if health.ts is None:
         n.add_row(th.lit(None, "Tailscale"), "", "", Text("not running" if health.data is not None else "",
@@ -485,7 +489,9 @@ def footer_items(name, audio_pending=False, editor=None, review=None):
         return [("↑↓", "select"), ("a-z", "find"), ("Enter", editor.picker_enter), ("Esc", "close")]
     if review is not None and name == "AI" and review.undoing is not None:
         return KEYS["undo"]
-    return [x for x in KEYS[name] if audio_pending or not (name == "Health" and x[0] == "A")]
+    n = min(len(editor.order), 9) if editor is not None else 5  # the digits that force a profile: as many as there are
+    return [(f"1-{n}" if n > 1 else "1", x[1]) if x and x[0] == "1-5" else x
+            for x in KEYS[name] if audio_pending or not (name == "Health" and x[0] == "A")]
 
 
 def footer(name, more="", audio_pending=False, width=108, editor=None, review=None):

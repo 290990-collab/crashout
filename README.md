@@ -94,7 +94,7 @@ These are the example profiles: add your own (`+` in Profiles, e.g. Audio for a 
 - **Plan.** The power plan changes only when the profile changes: a plan you pick by hand stays until the next switch. A profile without a plan leaves the plan alone.
 - **Calm.** While a calm profile runs, the apps in the calm list and up to 8 apps that the monitor saw using the most CPU get below-normal priority and Windows' efficiency mode. Programs they start meanwhile are put back too. Never touched: processes playing audio, Windows' own processes, the apps that start a profile.
 - **Rules.** A profile starts by exe name prefix or by folder, optionally only at some hours and days (`"hours": ["21:00-23:30"], "days": ["fri", "sat"]`; `22:00-02:00` runs past midnight). Hours alone start the profile by time.
-- **Manual.** `1`-`5` forces a profile, `A` goes back to automatic.
+- **Manual.** `1`, `2`... (one number per profile) forces a profile, `A` goes back to automatic.
 
 **Learned apps.** New apps are learned from what they do, with a notification. Each signal can go to any profile or be off (`G` in Profiles):
 
@@ -137,12 +137,12 @@ Changes in Profiles and Settings are a **draft** until `S`: an *unsaved changes*
 | Section | Shows |
 |---|---|
 | Profile | active profile, auto / manual, power plan, since when, what started it, live signals holding now |
-| Status | agent, actions (act / observe), monitor, whether the plan matches the profile, Tailscale |
+| Status | agent, actions (act / observe), monitor, whether the plan matches the profile, Tailscale (if installed) |
 | System | CPU, RAM, GPU, VRAM, GPU temperature |
 | Top processes | the 5 that cost the most in the last minute (from the monitor) |
 | Disks | free space of every drive |
 
-Keys: `1`-`5` force a profile, `A` automatic.
+Keys: `1`, `2`... force a profile, `A` automatic.
 
 ## Health
 
@@ -155,7 +155,7 @@ Keys: `1`-`5` force a profile, `A` automatic.
 | Changes | programs installed or removed, services, startup entries and scheduled tasks added or changed |
 | Disks | health of every physical disk as Windows reports it |
 | App crashes | apps that crashed, with the module and the kind of error |
-| Network | Tailscale devices: direct or relayed |
+| Network | Tailscale devices: direct or relayed (only if Tailscale is installed) |
 
 Keys: `R` check again, `I` mark the changes as seen, `A` update the audio services (one administrator prompt).
 
@@ -179,7 +179,7 @@ The list of profiles with their plan and number of apps; below it, the selected 
 | `+` | new profile (type its name) |
 | `Del` | remove the profile with its apps and signals (not the default or away profile) |
 | `S` / `U` | save / drop the draft |
-| `1`-`5`, `A` | force a profile / automatic |
+| `1`, `2`..., `A` | force a profile / automatic |
 
 ## History
 
@@ -245,7 +245,7 @@ Every import, apply and discard goes to `logs\proposals.jsonl`; administrator ac
 | Keep profile after app closes | `hold_s` | 60 s |
 | Server profile after idle | `away_after_s` | 15 min |
 | Monitor sample every | `monitor.interval_s` | 10 s |
-| Monitor sample in a profile | `monitor.interval_s_by_profile.<profile>` (shown for a profile named `audio`) | as above |
+| Monitor sample in a profile | `monitor.interval_s_by_profile.<profile>` (shown for each profile that has one, and for a profile named `audio`) | as above |
 | Log processes above CPU, I/O, RAM | `monitor.min_cpu_core_pct`, `min_io_kbs`, `min_ws_mb` | 0.5 %/core, 64 KB/s, 300 MB |
 | Snapshot of all processes | `monitor.full_every_min` | 60 min |
 | Keep monitor files | `monitor.keep_days` | 14 days |

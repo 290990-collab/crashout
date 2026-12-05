@@ -1,4 +1,4 @@
-"""Calm background apps. While a profile with "calm": true runs (Audio, Game by default), some background apps get
+"""Calm background apps. While a profile with "calm": true runs (Game in the example config), some background apps get
 below-normal priority and EcoQoS (Windows power throttling), so the game or the DAW wins every contest for a core;
 when the profile ends they go back to normal priority and "Windows decides".
 Which apps: the ones in cfg["calm"]["apps"] (always) plus, if cfg["calm"]["auto"], the ≤ 8 apps that cost the most CPU

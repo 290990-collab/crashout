@@ -2417,6 +2417,46 @@ class FreshPc(DesignPass):
             import pcopt_edit as ed
             ed.window_apps, ed.running_apps, ed.installed_apps = saved
 
+    def test_no_tailscale_no_tailscale_rows(self):
+        import pcopt as ui
+        import pcopt_health as hl
+        cfg = core.load_config(EXAMPLE)
+        out = self.render(ui.tab_overview(cfg, None, {}, 5.0, {"util": None, "mem": None, "memtot": None,
+                                                              "temp": None}, (None, []), [], (None, "not installed"), 100))
+        self.assertNotIn("Tailscale", out)
+
+        class H:
+            data, ts, at = {"whea": [], "bsod": [], "power": [], "gpu": [], "storage": [], "disks": []}, None, ""
+
+            def findings(self):
+                return hl.Health.findings(self)
+        saved = hl.TAILSCALE
+        hl.TAILSCALE = os.path.join(tempfile.gettempdir(), "no-such-dir", "tailscale.exe")
+        try:
+            self.assertNotIn("Tailscale", self.render(ui.tab_health(cfg, H(), [], {}, 100)))
+        finally:
+            hl.TAILSCALE = saved
+
+    def test_key_hint_counts_the_profiles(self):
+        import pcopt as ui
+        import pcopt_edit as ed
+        cfg = core.load_config(EXAMPLE)
+        e = ed.Editor(cfg, sorted(cfg["profiles"], key=lambda p: -cfg["profiles"][p]["priority"]))
+        self.assertIn(("1-3", "force a profile"), ui.footer_items("Overview", editor=e))
+        self.assertIn(("1-3", "force a profile"), ui.footer_items("Profiles", editor=e))
+
+    def test_sample_interval_of_any_profile_by_its_label(self):
+        import pcopt_settings as cs
+        cfg = core.load_config(EXAMPLE)
+        self.assertFalse([f for f in cs.fields(cfg) if f[0][:2] == ("monitor", "interval_s_by_profile")])
+        cfg["monitor"]["interval_s_by_profile"] = {"game": 5}
+        f = [f for f in cs.fields(cfg) if f[0][:2] == ("monitor", "interval_s_by_profile")]
+        self.assertEqual([(x[0], x[1]) for x in f], [(("monitor", "interval_s_by_profile", "game"),
+                                                      "Monitor sample in Game")])
+        self.assertEqual(cs.step(f[0][0], 5, 1), 10)
+        self.assertEqual([x[1] for x in cs.fields(CFG) if x[0][:2] == ("monitor", "interval_s_by_profile")],
+                         ["Monitor sample in Audio"])                      # the five-profile config: as before
+
     def test_esc_clears_the_search_then_closes(self):
         saved = self._apps(["a.exe"], [], ["b.exe"])
         try:
