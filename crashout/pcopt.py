@@ -19,7 +19,6 @@ import pcopt_edit as ed  # noqa: E402
 import pcopt_health as hl  # noqa: E402
 import pcopt_export as ex  # noqa: E402
 import pcopt_inventory as inv  # noqa: E402
-import pcopt_live as live  # noqa: E402
 import pcopt_review as rv  # noqa: E402
 import pcopt_theme as th  # noqa: E402
 from rich.console import Console, Group  # noqa: E402
@@ -244,10 +243,8 @@ def tab_overview(cfg, st, plans, cpu, g, consumi, dsk, ts, cw):
         if trig:
             rows(t, ("Started by", trig))
         lv = st.get("live") or {}
-        if lv:  # live signals holding now; "stay" ones keep the away profile off
-            tg = live.targets(cfg)
-            rows(t, ("Signals", [Text(f"{s}: {d}") + th.dim("   no away profile" if tg.get(s) == core.STAY
-                                                            else "") for s, d in sorted(lv.items())]))
+        if lv:  # live signals holding now
+            rows(t, ("Signals", [Text(f"{s}: {d}") for s, d in sorted(lv.items())]))
     else:
         rows(t, ("Active", Text("agent not running", style=th.BAD)))
 
