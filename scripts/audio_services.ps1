@@ -1,17 +1,17 @@
-﻿# Servizi di terzi a richiesta (da amministratore). Scrive C:\ProgramData\PcOpt\services.json, che il monitor
-# (PcOptMonitor, SYSTEM) legge: ogni servizio parte quando scatta uno dei suoi attivatori ("@audio" = profilo
-# Audio attivo, "x.exe" = quel programma aperto) e si ferma 60 s dopo l'ultimo; il monitor ferma solo quello che ha
-# avviato lui e rimette in Manuale un servizio della lista che un aggiornamento ha rimesso in automatico.
-# Mette i servizi in avvio Manuale dopo aver salvato il tipo di avvio originale (services.backup.json) e ferma subito
-# quelli che ora non servono (non se il profilo Audio è attivo).
-# monitor_installa.ps1 lo copia in C:\Program Files\PcOpt: CRASHOUT (Health ▸ A) lancia quella copia con la UAC.
-#   servizi_audio.ps1                        applica (tiene i servizi già in lista, aggiunge quelli audio trovati)
-#   servizi_audio.ps1 -Add A,B -Remove C     aggiunge A e B (attivatore @audio), toglie C (non più installato)
-#   servizi_audio.ps1 -Restore               rimette i tipi di avvio originali e toglie services.json
-# Senza -Add / -Remove aggiunge i servizi di produttori audio che partono con Windows (programma in una cartella di
-# un produttore noto, la stessa regola di AUDIO_VENDORS in pcopt_inventory.py, confrontata da un test), con
-# attivatore "@audio". Attivatori diversi (il programma che usa il servizio) si scrivono a mano in services.json:
-# restano a ogni nuova esecuzione.
+﻿# Third-party services on demand (as administrator). Writes C:\ProgramData\PcOpt\services.json, which the monitor
+# (PcOptMonitor, SYSTEM) reads: each service starts when one of its triggers fires ("@audio" = the Audio profile is
+# active, "x.exe" = that program is open) and stops 60 s after the last one; the monitor stops only what it started
+# itself and sets back to Manual a listed service that an update set to automatic again.
+# Sets the services to Manual start after saving their original start type (services.backup.json) and stops at once
+# those not needed now (not while the Audio profile is active).
+# monitor_install.ps1 copies it to C:\Program Files\PcOpt: CRASHOUT (Health ▸ A) runs that copy with UAC.
+#   audio_services.ps1                        apply (keeps the services already listed, adds the audio ones found)
+#   audio_services.ps1 -Add A,B -Remove C     adds A and B (trigger @audio), removes C (no longer installed)
+#   audio_services.ps1 -Restore               puts the original start types back and removes services.json
+# Without -Add / -Remove it adds the audio-vendor services that start with Windows (program in the folder of a known
+# vendor, the same rule as AUDIO_VENDORS in pcopt_inventory.py, compared by a test), with trigger "@audio". Other
+# triggers (the program that uses the service) are written by hand in services.json: they stay at every new run.
+# Needs a profile named "audio" (install.ps1 -AudioServices checks it): without one, "@audio" never fires.
 param([switch]$Restore, [string]$Add = '', [string]$Remove = '')
 $ErrorActionPreference = 'Stop'
 $data = 'C:\ProgramData\PcOpt'
@@ -62,11 +62,11 @@ function Write-Json($path, $obj) {
 }
 
 if ($Restore) {
-    if (-not (Test-Path $bak)) { throw "nessun backup in $bak" }
+    if (-not (Test-Path $bak)) { throw "no backup in $bak" }
     $b = Read-Json $bak
     foreach ($n in $b.Keys) { & sc.exe config $n start= $b[$n] | Out-Null; "${n}: $($b[$n])" }
     Remove-Item $cfg -ErrorAction SilentlyContinue
-    "ripristinato; services.json tolto"
+    "restored; services.json removed"
     return
 }
 
@@ -77,13 +77,13 @@ $hold = if ($cur.Contains('hold_s')) { $cur['hold_s'] } else { 60 }
 $touch = @()
 if ($Add -or $Remove) {
     foreach ($n in ($Add -split ',') | Where-Object { $_ }) {
-        if (-not (Test-ThirdParty $n)) { "${n}: rifiutato (non installato o parte di Windows)"; continue }
+        if (-not (Test-ThirdParty $n)) { "${n}: refused (not installed or part of Windows)"; continue }
         if (-not $rules.Contains($n)) { $rules[$n] = @('@audio') }
         $touch += $n
     }
     foreach ($n in ($Remove -split ',') | Where-Object { $_ }) {
-        if (Get-Start $n) { "${n}: ancora installato, lasciato in lista"; continue }
-        if ($rules.Contains($n)) { $rules.Remove($n); "${n}: tolto dalla lista" }
+        if (Get-Start $n) { "${n}: still installed, kept in the list"; continue }
+        if ($rules.Contains($n)) { $rules.Remove($n); "${n}: removed from the list" }
     }
 } else {
     $found = Find-AudioServices
@@ -97,13 +97,13 @@ foreach ($n in $touch) { if (-not $b.Contains($n)) { $s = Get-Start $n; if ($s) 
 foreach ($n in @($b.Keys)) { if (-not $rules.Contains($n)) { $b.Remove($n) } }
 Write-Json $bak $b
 Write-Json $cfg ([ordered]@{ hold_s = $hold; services = $rules })
-"scritto $cfg"
+"written $cfg"
 
 $prof = try { (Get-Content 'C:\Tools\pc-opt\pcopt\state.json' -Raw | ConvertFrom-Json).profile } catch { '' }
 foreach ($n in $touch) {
-    if (-not (Get-Start $n)) { "${n}: non installato, saltato"; continue }
+    if (-not (Get-Start $n)) { "${n}: not installed, skipped"; continue }
     & sc.exe config $n start= demand | Out-Null
     $s = Get-Service $n
-    $now = if ($s.Status -eq 'Running' -and $prof -ne 'audio') { Stop-Service $n -Force; 'fermato' } else { "$($s.Status)" }
-    "${n}: manuale, $now"
+    $now = if ($s.Status -eq 'Running' -and $prof -ne 'audio') { Stop-Service $n -Force; 'stopped' } else { "$($s.Status)" }
+    "${n}: manual, $now"
 }

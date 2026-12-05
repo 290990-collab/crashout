@@ -18,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MONDIR = r"C:\ProgramData\PcOpt\monitor"
 CACHE = os.path.join(HERE, "logs", "report_cache")
 REST = "_rest_"  # the monitor's row for all processes below its thresholds
+# the monitor's own names in the profile column (kept in its files as they are), as the report shows them
+MONITOR_NAMES = {"agente_fermo": "agent stopped", "sconosciuto": "unknown"}
 SNAP = "~"       # name prefix of the hourly snapshot rows: the idle processes inside _rest_, one by one
 FIELDS = ["ts", "profile", "name", "pid", "cpu_avg", "cpu_max", "peak_ts", "ws_mb", "io_read_kbs", "io_write_kbs", "dt_s"]
 
@@ -312,7 +314,7 @@ def report_lines(days: int, only: str | None = None, top: int = 15, idle_top: in
     for ts, what in monitor_changes(first, last):
         out.append(f"monitor settings changed {ts[5:16]}: {what} (process lists before and after differ)")
     for p in profs:
-        out += ["", f"{p['name'].upper()}   {p['hours']:.1f} h   CPU {p['busy']:.1f} %   RAM {p['ram_gb']:.1f} GB   "
+        out += ["", f"{MONITOR_NAMES.get(p['name'], p['name']).upper()}   {p['hours']:.1f} h   CPU {p['busy']:.1f} %   RAM {p['ram_gb']:.1f} GB   "
                     f"{p['n']} processes",
                 f"  {'process':30} {'avg':>7} {'max':>7}   {'peak at':<14} {'seen':>5} {'I/O MB':>8} {'RAM MB':>7}"]
         for n, avg, mx, peak, seen, io, ws in p["rows"]:

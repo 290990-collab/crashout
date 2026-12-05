@@ -142,7 +142,7 @@ static class PcOptMonitor
     }
 
     // ---------------- third-party services on demand ----------------
-    // C:\ProgramData\PcOpt\services.json, admin-write / users-read (written by scripts\servizi_audio.ps1), e.g.
+    // C:\ProgramData\PcOpt\services.json, admin-write / users-read (written by scripts\audio_services.ps1), e.g.
     //   {"hold_s": 60, "services": {"VendorLicenseService": ["@audio", "vendor manager.exe"], "VendorUpdater": []}}
     // A service runs while one of its triggers holds: "@<profile>" = that profile is active, "<name>.exe" = that
     // program runs. It is started when a trigger begins and stopped hold_s after the last one ended, but only if this

@@ -7,7 +7,54 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcopt_core as core  # noqa: E402
 
-CFG = core.load_config(os.path.join(core.HERE, "config.example.json"))  # fixed values, not the personal config
+# The five fixed profiles of the first version (what a personal config of that time looks like): most tests use it,
+# so they keep checking that such a config works as before. The public example (config.example.json) is generic and
+# has its own tests (ExampleConfig).
+CLASSIC = r"""{
+  "mode": "observe",
+  "poll_s": 2,
+  "hold_s": 60,
+  "away_after_s": 900,
+  "default_profile": "normal",
+  "away_profile": "server",
+  "monitor": {"interval_s": 10, "interval_s_by_profile": {"audio": 2}, "keep_days": 14,
+              "min_cpu_core_pct": 0.5, "min_io_kbs": 64, "min_ws_mb": 300, "full_every_min": 60},
+  "report": {"keep_summary_days": 90},
+  "alerts": {"every_min": 60},
+  "signals": {"call": "stay", "recording": "stay", "render": "stay", "media": "stay", "download": "stay",
+              "remote": "stay", "battery": null},
+  "calm": {"apps": ["chrome.exe", "msedge.exe", "code.exe", "onedrive.exe", "phoneexperiencehost.exe"]},
+  "notes": {"done": [], "refused": []},
+  "profiles": {
+    "audio":  {"label": "Audio",    "priority": 30, "plan": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "calm": true},
+    "game":   {"label": "Game",     "priority": 25, "plan": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "calm": true},
+    "ai":     {"label": "AI model", "priority": 20, "plan": "381b4222-f694-41f0-9685-ff5bb260df2e"},
+    "normal": {"label": "Normal",   "priority": 10, "plan": "381b4222-f694-41f0-9685-ff5bb260df2e"},
+    "server": {"label": "Server",   "priority": 0,  "plan": "381b4222-f694-41f0-9685-ff5bb260df2e"}
+  },
+  "rules": [
+    {"profile": "audio", "prefix": ["cubase", "nuendo", "ableton live", "fl64", "fl.exe", "studio one", "protools",
+                                    "spectralayers", "wavelab", "dorico", "resolve"]},
+    {"profile": "game",
+     "path": ["C:\\Program Files (x86)\\Steam\\steamapps\\common", "C:\\Program Files\\Epic Games",
+              "C:\\Program Files\\EA Games", "C:\\XboxGames"]},
+    {"profile": "ai", "prefix": ["llama-server", "ollama", "koboldcpp", "lm studio"]}
+  ]
+}"""
+CFG = core.check_config(__import__("json").loads(CLASSIC))  # fixed values, not the personal config
+EXAMPLE = os.path.join(core.HERE, "config.example.json")
+
+
+def _no_new_plans(base, name):
+    raise AssertionError("a test tried to create a real power plan: patch core.copy_plan")
+
+
+core.copy_plan = _no_new_plans  # safety net, like the one for process priorities below
+
+
+def ed_new_high():
+    import pcopt_edit as ed
+    return ed.Editor.NEW_HIGH
 
 
 def _no_real_processes(pid, on):
@@ -915,20 +962,62 @@ class ObserveConsole(unittest.TestCase):
         self.assertTrue(core.acting(core.load_config(core.CONFIG)))
         self.editor().settings_view(100)                              # every field renders
 
-    def test_plan_key_cycles_through_no_plan_and_every_step_saves(self):
+    def test_plan_list_offers_the_plans_here_and_every_choice_saves(self):
         plans = {FAST: "Fast", BAL: "Balanced"}
         e = self.editor()
         e.sel["Profiles"] = e.order.index("normal")
+        e.key("p", "Profiles", plans)
+        self.assertEqual(e.picker[1], ["not changed by this profile", "Balanced", "Fast"])  # by name, no "new"
+        self.assertEqual(e.picker[1][e.picker[2]], "Balanced")    # the cursor starts on the current plan
+        e.key("esc", "Profiles", plans)
         seen = []
-        for _ in range(4):
-            msg = e.key("p", "Profiles", plans)[1]
+        for j in (2, 0, 1):
+            e.key("p", "Profiles", plans)
+            e.picker = (e.picker[0], e.picker[1], j, e.picker[3])
+            msg = e.key("enter", "Profiles", plans)[1]
             self.assertIn("Saved", e.key("s", "Profiles", plans)[1], msg)
             seen.append(core.plan_of(core.load_config(core.CONFIG), "normal"))
             e.profiles_extra()
-        self.assertEqual(seen, [FAST, None, BAL, FAST])            # plans sorted by GUID, then "not changed"
+        self.assertEqual(seen, [FAST, None, BAL])
         e.key("p", "Profiles", plans)
+        e.picker = (e.picker[0], e.picker[1], 0, e.picker[3])
+        e.key("enter", "Profiles", plans)
         e.key("s", "Profiles", plans)
         self.assertNotIn("plan", core.load_config(core.CONFIG)["profiles"]["normal"])  # the key is gone, not null
+
+    def test_a_pc_without_high_performance_can_make_one(self):
+        """A laptop that lists only Balanced: P offers a new High performance plan (a copy of Windows' own)."""
+        made = []
+
+        def copy_plan(base, name):
+            made.append((base, name))
+            return "11111111-2222-3333-4444-555555555555"
+        plans = {BAL: "Balanced"}
+        saved = core.copy_plan, core.plan_names
+        core.copy_plan = copy_plan
+        core.plan_names = lambda: {BAL: "Balanced", "11111111-2222-3333-4444-555555555555": "High performance"}
+        try:
+            e = self.editor()
+            e.sel["Profiles"] = e.order.index("game")
+            e.key("p", "Profiles", plans)
+            self.assertEqual(e.picker[1][-1], ed_new_high())
+            e.picker = (e.picker[0], e.picker[1], len(e.picker[1]) - 1, e.picker[3])
+            msg = e.key("enter", "Profiles", plans)[1]
+            self.assertIn("created", msg)
+            self.assertEqual(made, [(core.HIGH, "High performance")])
+            self.assertEqual(core.plan_of(e.draft, "game"), "11111111-2222-3333-4444-555555555555")
+            self.assertIn("11111111-2222-3333-4444-555555555555", plans)  # the console's list knows it at once
+            e.key("p", "Profiles", plans)
+            self.assertNotIn(ed_new_high(), e.picker[1])              # one is enough
+        finally:
+            core.copy_plan, core.plan_names = saved
+
+    def test_a_plan_missing_on_this_pc_is_shown_and_can_be_replaced(self):
+        e = self.editor()
+        e.sel["Profiles"] = e.order.index("game")                 # High performance, not on this "laptop"
+        e.key("p", "Profiles", {BAL: "Balanced"})
+        self.assertIn("missing 8c5e7fda", e.picker[1])
+        self.assertEqual(e.picker[1][e.picker[2]], "missing 8c5e7fda")
 
     def test_tabs_render_observe_state_and_new_profiles(self):
         import io
@@ -2019,7 +2108,7 @@ class FinalReview(ProposalBase):
     def test_audio_vendor_rule_is_the_same_in_the_service_script(self):
         import re
         import pcopt_inventory as inv
-        with open(os.path.join(core.HERE, "..", "scripts", "servizi_audio.ps1"), encoding="utf-8-sig") as f:
+        with open(os.path.join(core.HERE, "..", "scripts", "audio_services.ps1"), encoding="utf-8-sig") as f:
             ps = f.read()
         m = re.search(r"# AUDIO-VENDORS-BEGIN\s*\$vendors = '([^']*)'\s*# AUDIO-VENDORS-END", ps)
         self.assertEqual(m.group(1), inv.AUDIO_VENDORS.pattern)
@@ -2200,7 +2289,8 @@ class DesignPass(ProposalBase):
         e = self.editor()
         self.assertIn(("P", "power plan"), ui.footer_items("Profiles", editor=e))
         e.key("g", "Profiles", {})
-        self.assertEqual(ui.footer_items("Profiles", editor=e), [("↑↓", "select"), ("Enter", "next profile"),
+        self.assertEqual(ui.footer_items("Profiles", editor=e), [("↑↓", "select"), ("a-z", "find"),
+                                                                 ("Enter", "next profile"),
                                                                ("Esc", "close")])
         out = io.StringIO()
         Console(file=out, width=110, color_system=None).print(e.picker_view(100))
@@ -2233,3 +2323,124 @@ class DesignPass(ProposalBase):
         self.assertEqual(ui.message_line("").plain, "")
         self.assertEqual(ui.message_line("Saved", "  ").plain, "  › Saved")
         self.assertNotIn("then the AI tab", str(ui.KEYS["Report"]))
+
+
+class FreshPc(DesignPass):
+    """The test on a PC that never had CRASHOUT (2026-12-04): a generic example, plans that are there, English
+    names, a wide choice of apps."""
+    def test_the_example_has_no_personal_profiles(self):
+        import pcopt_learn as learn
+        cfg = core.load_config(EXAMPLE)
+        self.assertEqual(set(cfg["profiles"]), {"game", "normal", "server"})
+        self.assertEqual(cfg["mode"], "observe")
+        for p, prof in cfg["profiles"].items():
+            self.assertNotIn("plan", prof, p)                    # a plan may not exist on this PC: none by default
+        self.assertEqual(learn.signal_map(cfg), {"asio": None, "fullscreen_gpu": "game", "vram_headless": None})
+        cfg["profiles"]["audio"] = {"label": "Audio", "priority": 30}  # a profile made later is not taken silently
+        self.assertIsNone(learn.signal_map(cfg)["asio"])
+        self.assertFalse(cfg["monitor"].get("interval_s_by_profile"))
+        self.assertEqual({r["profile"] for r in cfg["rules"]}, {"game"})
+
+    def test_windows_plans_are_named_in_english(self):
+        own = "11111111-2222-3333-4444-555555555555"
+        copy = "22222222-2222-3333-4444-555555555555"
+        found = {BAL: "Bilanciato", FAST: "Prestazioni elevate", own: "Mine", copy: "Prestazioni eccellenti",
+                 "33333333-2222-3333-4444-555555555555": "Prestazioni elevate"}
+        names = core.english_names(found, {"Prestazioni eccellenti": "Ultimate performance"})
+        self.assertEqual(names[BAL], "Balanced")
+        self.assertEqual(names[FAST], "High performance")
+        self.assertEqual(names[own], "Mine")
+        self.assertEqual(names[copy], "Ultimate performance")     # a copy that kept the original's name
+        self.assertEqual(names["33333333-2222-3333-4444-555555555555"], "High performance")
+
+    def _apps(self, win=(), run=(), inst=()):
+        import pcopt_edit as ed
+        saved = ed.window_apps, ed.running_apps, ed.installed_apps
+        ed.window_apps, ed.running_apps, ed.installed_apps = (lambda: list(win)), (lambda: list(run)), \
+            (lambda: list(inst))
+        return saved
+
+    def test_add_app_offers_running_and_installed_apps_and_any_name(self):
+        import pcopt_edit as ed
+        saved = self._apps(["notepad.exe"], ["notepad.exe", "steam.exe", "cubase14.exe"],
+                           ["blender.exe", "steam.exe", "zoom.exe"] + [f"app{i:02}.exe" for i in range(40)])
+        try:
+            e = self.editor()
+            e.sel["Profiles"] = e.order.index("game")
+            e.key("n", "Profiles", {})
+            items = e.picker[1]
+            self.assertEqual(items[0], "notepad.exe" + ed.SEP + "window")
+            self.assertIn("steam.exe" + ed.SEP + "running", items)
+            self.assertNotIn("steam.exe" + ed.SEP + "installed", items)    # once, where it is most alive
+            self.assertNotIn("cubase14.exe" + ed.SEP + "running", items)  # already the app of a profile ("cubase")
+            e.view_h = 15
+            out = self.render(e.picker_view(100))
+            self.assertIn("more", out)                                     # a long list scrolls
+            self.assertLess(out.count(".exe"), 15)
+            for ch in "blen":
+                e.key(ch, "Profiles", {})
+            self.assertEqual([e.picker[1][j] for j in e.picker_shown()], ["blender.exe" + ed.SEP + "installed"])
+            self.assertIn("blender.exe", e.key("enter", "Profiles", {})[1])
+            self.assertIn("blender.exe", [x for r in e.draft["rules"] if r["profile"] == "game"
+                                          for x in r.get("prefix", [])])
+            e.key("n", "Profiles", {})
+            for ch in "my game":
+                e.key(ch, "Profiles", {})
+            self.assertIn("no match: Enter adds my game", self.render(e.picker_view(100)))
+            e.key("enter", "Profiles", {})
+            self.assertIn("Saved", e.key("s", "Profiles", {})[1])
+            cfg = core.load_config(core.CONFIG)
+            self.assertIn("my game", [x for r in cfg["rules"] for x in r.get("prefix", [])])
+            self.assertIn("game", core.match_profiles(cfg, {"my game.exe"}))
+        finally:
+            ed.window_apps, ed.running_apps, ed.installed_apps = saved
+
+    def test_typing_finds_by_name_not_by_mark(self):
+        saved = self._apps([], ["steam.exe"], ["zoom.exe", "vlc.exe"])
+        try:
+            e = self.editor()
+            e.key("n", "Profiles", {})
+            for ch in "st":                                                # "installed" has "st" in it too
+                e.key(ch, "Profiles", {})
+            self.assertEqual([e.picker[1][j].split()[0] for j in e.picker_shown()], ["steam.exe"])
+            e.key("esc", "Profiles", {})
+            e.key("esc", "Profiles", {})
+            e.key("l", "Profiles", {})                                     # calm list: a toggle keeps the search
+            for ch in "chr":
+                e.key(ch, "Profiles", {})
+            self.assertEqual(len(e.picker_shown()), 1)
+            e.key("enter", "Profiles", {})
+            self.assertEqual(e.picker_find, "chr")
+            self.assertEqual([e.picker[1][j][2:] for j in e.picker_shown()], ["chrome.exe"])
+        finally:
+            import pcopt_edit as ed
+            ed.window_apps, ed.running_apps, ed.installed_apps = saved
+
+    def test_esc_clears_the_search_then_closes(self):
+        saved = self._apps(["a.exe"], [], ["b.exe"])
+        try:
+            e = self.editor()
+            e.key("n", "Profiles", {})
+            e.key("b", "Profiles", {})
+            e.key("esc", "Profiles", {})
+            self.assertIsNotNone(e.picker)
+            self.assertEqual(e.picker_find, "")
+            e.key("esc", "Profiles", {})
+            self.assertIsNone(e.picker)
+        finally:
+            import pcopt_edit as ed
+            ed.window_apps, ed.running_apps, ed.installed_apps = saved
+
+    def test_the_real_app_sources_answer(self):
+        import pcopt_edit as ed
+        inst = ed.installed_apps()
+        self.assertTrue(all(a.endswith(".exe") and "unins" not in a for a in inst))
+        self.assertTrue(all(a.endswith(".exe") for a in ed.running_apps()))
+
+    @staticmethod
+    def render(body):
+        import io
+        from rich.console import Console
+        out = io.StringIO()
+        Console(file=out, width=100, color_system=None).print(body)
+        return out.getvalue()

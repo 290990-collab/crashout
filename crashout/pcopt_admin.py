@@ -134,7 +134,7 @@ def submit(actions: list, runas=None) -> tuple:
         return False, "no valid administrator action"
     ok = _send({"actions": acts}, runas)
     if ok is None:
-        return False, "administrator actions need the monitor's scripts: run scripts\\monitor_installa.ps1 as admin"
+        return False, "administrator actions need the monitor's scripts: run scripts\\monitor_install.ps1 as admin"
     return (True, f"{len(acts)} administrator actions approved, the monitor applies them in a few seconds") if ok \
         else (False, "cancelled at the Windows prompt: nothing applied")
 
@@ -142,7 +142,7 @@ def submit(actions: list, runas=None) -> tuple:
 def undo(numbers: list, runas=None) -> str:
     ok = _send({"undo": [int(n) for n in numbers]}, runas)
     if ok is None:
-        return "undo needs the monitor's scripts: run scripts\\monitor_installa.ps1 as admin"
+        return "undo needs the monitor's scripts: run scripts\\monitor_install.ps1 as admin"
     return "undo approved: the monitor puts the previous value back" if ok else "undo cancelled at the Windows prompt"
 
 

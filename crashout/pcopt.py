@@ -258,9 +258,9 @@ def tab_overview(cfg, st, plans, cpu, g, consumi, dsk, ts, cw):
     mon_ok = mon_ts is not None and time.time() - time.mktime(time.strptime(mon_ts, "%Y-%m-%d %H:%M:%S")) < 150
     s = right.table("left", "left", span=[1, 4])
     plan_txt = ("matches profile" if plan_ok else "changed by hand" if plan_ok is False else
-                "not changed (observe)" if observe else "not set by the profile" if agent_ok and not want else "unknown")
+                "not changed" if observe else "not set by the profile" if agent_ok and not want else "unknown")
     rows(s, ("Agent", th.lit(agent_ok, "running" if agent_ok else "stopped")),
-         ("Actions", th.lit(None, "observe only: nothing is changed") if observe else
+         ("Actions", th.lit(None, "observe only") if observe else
           th.lit(True, "on") if agent_ok else th.lit(None, "unknown")),
          ("Monitor", th.lit(mon_ok, "logging" if mon_ok else "no data")),
          ("Plan", th.lit(plan_ok, plan_txt)),
@@ -438,7 +438,7 @@ def cfg_label(p, cfg=None):
     for "agent stopped" / "unknown", by name)."""
     if cfg and p in cfg["profiles"]:
         return cfg["profiles"][p]["label"]
-    return {"agente_fermo": "agent stopped", "sconosciuto": "unknown"}.get(p, p)
+    return rep.MONITOR_NAMES.get(p, p)
 
 
 TABS = ["Overview", "Health", "Profiles", "History", "Report", "AI", "Settings"]
@@ -485,7 +485,7 @@ def footer_items(name, audio_pending=False, editor=None, review=None):
     if editor is not None and name in EDIT_TABS and editor.prompt:
         return KEYS["prompt"]
     if editor is not None and name in EDIT_TABS and editor.picker:
-        return [("↑↓", "select"), ("Enter", editor.picker_enter), ("Esc", "close")]
+        return [("↑↓", "select"), ("a-z", "find"), ("Enter", editor.picker_enter), ("Esc", "close")]
     if review is not None and name == "AI" and review.undoing is not None:
         return KEYS["undo"]
     return [x for x in KEYS[name] if audio_pending or not (name == "Health" and x[0] == "A")]
@@ -646,6 +646,7 @@ def main():
             shown = msg if msg and time.monotonic() - msg_at < MSG_S else ""
             # rows: title block, tab bar, rule, [tab], rule with the scroll position, keys, blank, message
             view_h = max(h - bar_row - 5 - foot_h, 3)
+            editor.view_h = view_h  # an open list fits its rows to it (from the next frame)
             offsets[tab] = min(offsets[tab], max(len(lines) - view_h, 0))
             off = offsets[tab]
             more = f"{off + 1}-{min(off + view_h, len(lines))} of {len(lines)}" if len(lines) > view_h else ""

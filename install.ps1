@@ -44,6 +44,13 @@ if (-not $Elevated) {
     Step 'Configuration'
     if (Test-Path "$dst\config.json") { 'config.json already there: kept' }
     else { Copy-Item "$repo\crashout\config.example.json" "$dst\config.json"; 'config.json created from the example' }
+    if ($AudioServices) {  # the services start with the profile named "audio": without one they would never start
+        $prof = (Get-Content "$dst\config.json" -Raw | ConvertFrom-Json).profiles
+        if (-not ($prof.PSObject.Properties.Name -contains 'audio')) {
+            Write-Host 'No profile named "audio" in config.json: -AudioServices skipped. Add the profile (Profiles > +), then run this again with -AudioServices.' -ForegroundColor Yellow
+            $AudioServices = $false
+        }
+    }
 
     Step 'Desktop shortcut'
     $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'CRASHOUT.lnk'
@@ -74,9 +81,9 @@ New-Item -ItemType Directory -Force 'C:\ProgramData\PcOpt' | Out-Null
 Start-Transcript -Path 'C:\ProgramData\PcOpt\install.log' -Force | Out-Null
 $code = 0
 try {
-    & (Join-Path $repo 'scripts\monitor_installa.ps1')
+    & (Join-Path $repo 'scripts\monitor_install.ps1')
     'monitor: installed and running'
-    if ($AudioServices) { & (Join-Path $repo 'scripts\servizi_audio.ps1'); 'services: audio services on demand' }
+    if ($AudioServices) { & (Join-Path $repo 'scripts\audio_services.ps1'); 'services: audio services on demand' }
 
     $a = New-ScheduledTaskAction -Execute $Pythonw -Argument "-B `"$dst\pcopt_agent.py`"" -WorkingDirectory $dst
     $t = New-ScheduledTaskTrigger -AtLogOn -User $User

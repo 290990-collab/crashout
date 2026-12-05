@@ -327,14 +327,58 @@ def set_plan(guid: str) -> None:
         raise RuntimeError(f"powercfg /setactive {guid} failed: {r.stdout.strip()} {r.stderr.strip()}")
 
 
+BALANCED = "381b4222-f694-41f0-9685-ff5bb260df2e"
+HIGH = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c"
+# Windows' own plans: powercfg prints their names in the language of Windows, the console shows them in English
+BUILTIN_PLANS = {BALANCED: "Balanced", HIGH: "High performance",
+                 "a1841308-3541-4fab-bc81-f71556f20b4a": "Power saver",
+                 "e9a42b02-d5df-448d-aa00-03f14749eb61": "Ultimate performance",
+                 "ded574b5-45a0-4f42-8737-46345c09c238": "Ultimate performance"}
+_PLAN_LINE = re.compile(r"(" + GUID_RE.pattern + r")\s+\((.+?)\)", re.I)
+
+
+def _powercfg(*args) -> str:
+    try:
+        return subprocess.run(["powercfg", *args], capture_output=True, text=True, timeout=10,
+                              creationflags=NO_WINDOW, errors="replace").stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def english_names(found: dict, local=None) -> dict:
+    """found {guid: name as powercfg prints it}: Windows' own plans get their English name, and so does a copy of
+    one that still has its name (Windows names a copy like the original). local: {localised name: English name} of
+    the built-in plans that are not in `found` (read with powercfg /q, which also knows hidden plans)."""
+    tr = dict(local or {})
+    for g, n in found.items():
+        if g in BUILTIN_PLANS:
+            tr.setdefault(n, BUILTIN_PLANS[g])
+    return {g: BUILTIN_PLANS.get(g) or tr.get(n, n) for g, n in found.items()}
+
+
 def plan_names() -> dict:
-    r = subprocess.run(["powercfg", "/list"], capture_output=True, text=True, creationflags=NO_WINDOW)
-    out = {}
-    for line in r.stdout.splitlines():
-        m = re.search(r"(" + GUID_RE.pattern + r")\s+\((.+?)\)", line, re.I)
-        if m:
-            out[m.group(1).lower()] = m.group(2)
-    return out
+    """{plan GUID: name} of the power plans on this PC, Windows' own in English."""
+    out = {m.group(1).lower(): m.group(2) for m in map(_PLAN_LINE.search, _powercfg("/list").splitlines()) if m}
+    local = {}
+    if any(n not in BUILTIN_PLANS.values() for g, n in out.items() if g not in BUILTIN_PLANS):
+        for g, en in BUILTIN_PLANS.items():  # copies with a localised name: what is that name for each original?
+            if g not in out:
+                m = _PLAN_LINE.search(_powercfg("/q", g).split("\n", 1)[0])
+                if m:
+                    local.setdefault(m.group(2), en)
+    return english_names(out, local)
+
+
+def copy_plan(base: str, name: str) -> str:
+    """Creates a new power plan as a copy of `base` (no administrator rights needed), named `name`; returns its
+    GUID. Raises RuntimeError if Windows refuses."""
+    out = _powercfg("/duplicatescheme", base)
+    m = GUID_RE.search(out)
+    if not m:
+        raise RuntimeError(f"powercfg /duplicatescheme {base}: {out.strip() or 'no answer'}")
+    g = m.group(0).lower()
+    _powercfg("/changename", g, name)
+    return g
 
 
 # ---------------- state files ----------------

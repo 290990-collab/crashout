@@ -186,7 +186,8 @@ def snapshot(old=None, with_tasks=True) -> dict:
 
 # ---------------- audio services on demand ----------------
 SVC_FILE = r"C:\ProgramData\PcOpt\services.json"           # admin-write; the monitor (SYSTEM) applies it
-SVC_SCRIPT = r"C:\Program Files\PcOpt\servizi_audio.ps1"    # admin-only copy, run with UAC
+SVC_SCRIPT = r"C:\Program Files\PcOpt\audio_services.ps1"    # admin-only copy, run with UAC
+OLD_SVC_SCRIPT = r"C:\Program Files\PcOpt\servizi_audio.ps1"  # its name in a monitor installed before 2026-12-05
 AUDIO_VENDORS = re.compile(r"\\(pace[^\\]*|ilok[^\\]*|native instruments|universal audio|softube|ujam|waves|arturia|"
                            r"izotope|steinberg|spitfire[^\\]*|plugin alliance)\\")
 
@@ -223,10 +224,11 @@ def audio_services(svc=None) -> dict:
 
 
 def apply_audio_services(add, remove) -> str:
-    """Runs the admin copy of servizi_audio.ps1 with UAC to add / remove services; returns the message to show."""
-    if not os.path.exists(SVC_SCRIPT):
-        return "Install the monitor again (scripts\\monitor_installa.ps1, admin): it brings the service script"
-    args = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{SVC_SCRIPT}"'
+    """Runs the admin copy of audio_services.ps1 with UAC to add / remove services; returns the message to show."""
+    script = next((x for x in (SVC_SCRIPT, OLD_SVC_SCRIPT) if os.path.exists(x)), None)
+    if not script:
+        return "Install the monitor again (scripts\\monitor_install.ps1, admin): it brings the service script"
+    args = f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{script}"'
     if add:
         args += f' -Add "{",".join(add)}"'
     if remove:

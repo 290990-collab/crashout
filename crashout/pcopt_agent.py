@@ -1,4 +1,4 @@
-"""PC optimizer agent: picks a profile (audio / game / ai / normal / server) from the running processes and user
+"""PC optimizer agent: picks a profile (the ones in config.json) from the running processes and user
 presence, and switches the Windows power plan on profile changes only (edge-triggered: a plan chosen by hand stays
 until the next change). Runs at logon as the scheduled task "PcOptAgent" (pythonw, no window, normal user rights).
 On top of that:

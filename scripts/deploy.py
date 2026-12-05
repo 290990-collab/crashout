@@ -2,7 +2,7 @@
   python scripts\\deploy.py            (normal user rights)
 Runs the tests first; copies only code and assets (never config.json, state, logs); prints what changed.
 The monitor (C#, runs as SYSTEM) is only copied next to the code: if it changed, compile and install it with
-scripts\\monitor_installa.ps1 from an elevated PowerShell."""
+scripts\\monitor_install.ps1 from an elevated PowerShell."""
 import filecmp
 import glob
 import hashlib
@@ -44,7 +44,7 @@ def main() -> int:
             changed.append(rel)
     stale = False  # the monitor and the service script it brings, compared with the admin-only installed copies
     for src, name in ((os.path.join(REPO, "monitor", "PcOptMonitor.cs"), "PcOptMonitor.cs"),
-                      (os.path.join(REPO, "scripts", "servizi_audio.ps1"), "servizi_audio.ps1"),
+                      (os.path.join(REPO, "scripts", "audio_services.ps1"), "audio_services.ps1"),
                       (os.path.join(REPO, "scripts", "admin_queue.ps1"), "admin_queue.ps1")):
         dst = os.path.join(DST, "monitor", name)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -53,10 +53,13 @@ def main() -> int:
             changed.append("monitor/" + name)
         inst = os.path.join(MONITOR_DIR, name)
         stale = stale or (os.path.isdir(MONITOR_DIR) and (not os.path.exists(inst) or sha(src) != sha(inst)))
+    old = os.path.join(DST, "monitor", "servizi_audio.ps1")  # audio_services.ps1 before 2026-12-05
+    if os.path.exists(old):
+        os.remove(old)
     print("copied: " + (", ".join(changed) if changed else "nothing, already up to date"))
     if stale:
         print("the monitor or its service script differs from the installed one: "
-              "run scripts\\monitor_installa.ps1 as admin")
+              "run scripts\\monitor_install.ps1 as admin")
     if any(c.endswith(".py") and c != "pcopt.py" and not c.startswith("test_") for c in changed):
         ps = ("Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | "
               "Where-Object { $_.CommandLine -like '*pcopt_agent.py*' } | "

@@ -1,5 +1,5 @@
 # Hands administrator actions approved in the CRASHOUT AI tab to the monitor (run elevated, through the UAC prompt
-# the console shows). monitor_installa.ps1 copies it to C:\Program Files\PcOpt, where only an administrator can
+# the console shows). monitor_install.ps1 copies it to C:\Program Files\PcOpt, where only an administrator can
 # change it; the console runs that copy.
 #   admin_queue.ps1 -Request <file> -Sha256 <hash>
 # The request was written by the console in the user's CRASHOUT folder; the console passes the SHA-256 of the

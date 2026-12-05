@@ -105,6 +105,73 @@ def window_apps():
     return sorted(names - SKIP_APPS)
 
 
+def running_apps():
+    """Exe names of the running programs this user can open whose program is outside C:\\Windows (what was
+    installed: apps, games, tools, also those without a window)."""
+    try:
+        core.process_snapshot(with_paths=True)
+    except OSError:
+        return []
+    return sorted({n for (_, n), path in list(core._PATHS.items())
+                   if path and not path.startswith("c:\\windows\\") and n.endswith(".exe")} - SKIP_APPS)
+
+
+_UNINSTALLER = re.compile(r"unins|uninst|setup|update|install|helper|crash|report", re.I)
+
+
+def installed_apps():
+    """Exe names of installed programs, from the registry: App Paths (what Windows' Run box knows) and the
+    program of each entry in Apps & features (its icon). No uninstallers, updaters, Windows' own programs."""
+    import winreg
+    out = set()
+
+    def add(path):
+        path = os.path.expandvars(str(path or "")).strip().strip('"').split('",')[0].split(",")[0].strip('"')
+        low = path.lower()
+        name = os.path.basename(low)
+        if name.endswith(".exe") and "\\windows\\" not in low and not _UNINSTALLER.search(name):
+            out.add(name)
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for sub, val in ((r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths", None),
+                         (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "DisplayIcon"),
+                         (r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "DisplayIcon")):
+            try:
+                k = winreg.OpenKey(root, sub)
+            except OSError:
+                continue
+            with k:
+                i = 0
+                while True:
+                    try:
+                        name = winreg.EnumKey(k, i)
+                    except OSError:
+                        break
+                    i += 1
+                    if val is None:
+                        add(name if name.lower().endswith(".exe") else "")
+                        continue
+                    try:
+                        with winreg.OpenKey(k, name) as s:
+                            add(winreg.QueryValueEx(s, val)[0])
+                    except OSError:
+                        continue
+    return sorted(out)
+
+
+SEP = "   "  # between an app and where it was found, in the add-app list
+
+
+def app_choices(taken=()):
+    """[item] for "add app": exe name + where it was found (window, running, installed), the open ones first;
+    taken: the prefixes of the rules (apps they match are left out)."""
+    win, run, inst = set(window_apps()), set(running_apps()), set(installed_apps())
+    taken = tuple(x.lower() for x in taken)  # rule prefixes: an app they already match is not offered
+    out = []
+    for group, mark in ((win, "window"), (run - win, "running"), (inst - win - run, "installed")):
+        out += [a + SEP + mark for a in sorted(group) if not (taken and a.startswith(taken))]
+    return out
+
+
 def services_of(svc, p, trig) -> list | None:
     """[(service, tied to the profile)] that services.json runs for profile p: "@p" triggers, and services started by
     one of the profile's apps (exe triggers). A service started only by apps of no profile is shown under the
@@ -160,6 +227,11 @@ class Editor:
         self.picker = None        # (title, items, index, on_pick) while choosing from a list
         self.picker_legend = ""   # what the marks in the open list mean (one dim line under its title)
         self.picker_enter = "choose"  # what Enter does in it (shown with the keys)
+        self.picker_find = ""     # typed letters: the list shows only the items containing them
+        self.picker_typed = None  # fn(text): Enter on a typed text no item matches (add an app by its name)
+        self.view_h = 20          # rows the console has for the tab (set by it): a long list scrolls
+        self._reopen = None       # title of the list whose Enter runs now (it may open itself again)
+        self._find_in = lambda it: it
         self.prompt = None        # (title, text, on_done) while typing a name
         self.cpu = cs.CpuWatch()
         self.cpu.read()
@@ -221,21 +293,83 @@ class Editor:
         for i, v in enumerate(items or [th.dim("none")]):
             t.add_row(th.dim(label) if i == 0 else "", v)
 
-    def _open(self, title, items, i, on_pick, enter="choose", legend=""):
-        """Opens a list: title, items, cursor, what Enter does with the item; the keys go to the footer."""
+    def _open(self, title, items, i, on_pick, enter="choose", legend="", typed=None, name=None):
+        """Opens a list: title, items, cursor, what Enter does with the item; the keys go to the footer. The same
+        list opened again by its own Enter (a toggle) keeps what was typed to find an item. name(item): the part
+        of an item that typing finds (not its marks); typed(text): Enter on a text no item matches."""
+        if self._reopen != title:
+            self.picker_find = ""
+        self._reopen = None
         self.picker, self.picker_enter, self.picker_legend = (title, items, i, on_pick), enter, legend
+        self.picker_typed, self._find_in = typed, name or (lambda it: it)
+
+    def picker_shown(self):
+        """Indexes of the items the typed text lets through."""
+        f = self.picker_find.lower()
+        return [j for j, it in enumerate(self.picker[1]) if f in self._find_in(it).lower()]
 
     def picker_view(self, cw=100):
         title, items, i, _ = self.picker
+        shown = self.picker_shown()
+        head = [th.dim(self.picker_legend), Text("")] if self.picker_legend else []
+        if self.picker_find or len(items) > 8:
+            head += [Text("find ") + Text(self.picker_find, style=f"bold {th.FG}") + Text("_", style=th.ACCENT),
+                     Text("")]
+        room = max(self.view_h - 4 - len(head), 3)  # title, blank, "more" lines
+        at = shown.index(i) if i in shown else 0
+        top = max(0, min(at - room // 2, len(shown) - room))
         rows = []
-        for j, it in enumerate(items):
+        if top:
+            rows.append(th.dim(f"  ↑ {top} more"))
+        for j in shown[top:top + room]:
             row = Text()
             row.append("▸ " if j == i else "  ", style=th.ACCENT)
-            row.append(it, style=f"bold {th.FG}" if j == i else th.FG)
+            row.append(items[j], style=f"bold {th.FG}" if j == i else th.FG)
             rows.append(row)
-        t = Group(*rows)
-        head = [th.dim(self.picker_legend), Text("")] if self.picker_legend else []
-        return th.section(title, Group(Text(""), *head, t if items else th.dim("nothing to choose")))
+        if len(shown) > top + room:
+            rows.append(th.dim(f"  ↓ {len(shown) - top - room} more"))
+        if not shown:
+            rows.append(th.dim("nothing to choose" if not items else
+                               f"no match: Enter adds {self._typed_name()}" if self.picker_typed else "no match"))
+        return th.section(title, Group(Text(""), *head, *rows))
+
+    def _typed_name(self):
+        """What was typed, as an app name: a rule matches exe names that start with it ("cubase" -> cubase14.exe)."""
+        return self.picker_find.strip().lower()[:80]
+
+    def _picker_key(self, k):
+        title, items, i, on_pick = self.picker
+        shown = self.picker_shown()
+        if i not in shown and shown:
+            i = shown[0]
+        step = {"up": -1, "down": 1, "pgup": -10, "pgdn": 10, "home": -10**6, "end": 10**6}.get(k)
+        if step and shown:
+            at = shown.index(i) if i in shown else 0
+            i = shown[max(0, min(len(shown) - 1, at + step))]
+        elif k == "enter":
+            if shown:
+                self.picker, self._reopen = None, title
+                try:
+                    return on_pick(items[i])
+                finally:
+                    self._reopen = None
+            if self.picker_typed and self._typed_name():
+                self.picker, typed = None, self.picker_typed
+                return typed(self._typed_name())
+        elif k == "esc":
+            if self.picker_find:
+                self.picker_find = ""
+            else:
+                self.picker = None
+                return ""
+        elif k == "backspace":
+            self.picker_find = self.picker_find[:-1]
+        elif isinstance(k, str) and len(k) == 1 and k.isprintable() and len(self.picker_find) < 40:
+            self.picker_find += k.lower()
+            shown = self.picker_shown()
+            i = i if i in shown else (shown[0] if shown else i)
+        self.picker = (title, items, i, on_pick)
+        return ""
 
     def prompt_view(self, cw=100):
         title, text, _ = self.prompt
@@ -397,15 +531,7 @@ class Editor:
                 self.prompt = (title, text + ("_" if k == " " else k.lower()), on_done)
             return True, ""
         if self.picker:
-            title, items, i, on_pick = self.picker
-            if k in ("up", "down"):
-                self.picker = (title, items, max(0, min(len(items) - 1, i + (1 if k == "down" else -1))), on_pick)
-            elif k == "enter" and items:
-                self.picker = None
-                return True, on_pick(items[i])
-            elif k == "esc":
-                self.picker = None
-            return True, ""
+            return True, self._picker_key(k)
         n = len(cs.fields(self.draft)) if tab == "Settings" else len(self.order)
         self.sel[tab] = min(self.sel[tab], n - 1)  # the list can get shorter (a profile removed)
         if k in ("up", "down"):
@@ -435,23 +561,14 @@ class Editor:
         if tab == "Profiles":
             p = self.order[self.sel[tab]]
             if k == "p":
-                guids = sorted(plans)
-                if not guids:
-                    return True, "No power plans found (powercfg /list)"
-                cur = core.plan_of(self.draft, p)
-                cycle = guids + [None]  # None: this profile does not change the plan
-                nxt = cycle[(cycle.index(cur) + 1) % len(cycle)] if cur in cycle else guids[0]
-                prof = self.draft["profiles"][p]
-                if nxt is None:
-                    prof.pop("plan", None)
-                else:
-                    prof["plan"] = nxt
-                return True, f"{prof['label']}: {plans[nxt] if nxt else 'plan not changed'} (S to save)"
+                self._plan_picker(p, plans)
+                return True, ""
             if k == "n":
                 taken = {x for r in self.draft["rules"] for x in r.get("prefix", [])}
-                self._open(f"Add an open app to {self.draft['profiles'][p]['label']}",
-                           [a for a in window_apps() if a not in taken], 0, lambda a: self._add(p, a), "add",
-                           "apps with a window open now")
+                self._open(f"Add an app to {self.draft['profiles'][p]['label']}", app_choices(taken), 0,
+                           lambda a: self._add(p, a.split(SEP)[0]), "add",
+                           "window: open now   running: in the background   installed: not running   or type a name",
+                           typed=lambda a: self._add(p, a), name=lambda a: a.split(SEP)[0])
                 return True, ""
             if k == "c":
                 prof = self.draft["profiles"][p]
@@ -484,6 +601,46 @@ class Editor:
                 return True, ""
         return False, ""
 
+    NEW_HIGH = "+ new plan: High performance"
+
+    def plan_choices(self, p, plans):
+        """[(item, plan GUID | None | "new")] for P: the plans on this PC, "not changed", and a new High performance
+        plan when this PC has none (laptops often list only Balanced)."""
+        out = [("not changed by this profile", None)]
+        names = [plans[g] for g in plans]
+        for g in sorted(plans, key=lambda g: (plans[g].lower(), g)):
+            out.append((plans[g] + (f"  {g[:8]}" if names.count(plans[g]) > 1 else ""), g))
+        cur = core.plan_of(self.draft, p)
+        if cur and cur not in plans:  # set in the config, not on this PC
+            out.append((f"missing {cur[:8]}", cur))
+        if core.HIGH not in plans and "High performance" not in names:
+            out.append((self.NEW_HIGH, "new"))
+        return out
+
+    def _plan_picker(self, p, plans):
+        ch = self.plan_choices(p, plans)
+        cur = core.plan_of(self.draft, p)
+        i = next((j for j, (_, g) in enumerate(ch) if g == cur), 0)
+        self._open(f"Power plan of {self.draft['profiles'][p]['label']}", [x for x, _ in ch], i,
+                   lambda item: self._set_plan(p, dict(ch)[item], plans), "choose", "the plans on this PC")
+
+    def _set_plan(self, p, g, plans):
+        prof = self.draft["profiles"][p]
+        if g == "new":
+            try:
+                g = core.copy_plan(core.HIGH, "High performance")
+            except RuntimeError as e:
+                return f"Windows did not create the plan: {e}"
+            plans.update(core.plan_names())
+            plans.setdefault(g, "High performance")
+            prof["plan"] = g
+            return f"Plan High performance created, {prof['label']} uses it (S to save)"
+        if g is None:
+            prof.pop("plan", None)
+        else:
+            prof["plan"] = g
+        return f"{prof['label']}: {plans.get(g, 'missing plan') if g else 'plan not changed'} (S to save)"
+
     def _add(self, p, exe):
         # a rule limited to hours / days would limit the new app too: it goes to a plain rule of the profile
         rule = next((r for r in self.draft["rules"] if r["profile"] == p and not r.get("hours") and not r.get("days")),
@@ -491,7 +648,9 @@ class Editor:
         if rule is None:
             rule = {"profile": p, "prefix": []}
             self.draft["rules"].append(rule)
-        rule.setdefault("prefix", []).append(exe)
+        if exe in rule.setdefault("prefix", []):
+            return f"{exe} is already an app of {self.draft['profiles'][p]['label']}"
+        rule["prefix"].append(exe)
         return f"{exe} → {self.draft['profiles'][p]['label']} (S to save)"
 
     def _calm_lists(self):
@@ -508,7 +667,7 @@ class Editor:
         names = sorted(set(manual) | set(auto) | set(never) | set(extra))
         self._open("Calm apps", [mark(a) + a for a in names], min(i, max(len(names) - 1, 0)),
                    lambda item: self._calm_toggle(item, names, extra), "always / never / not calmed",
-                   "+ always calmed   − never calmed   a chosen from usage   (no mark: not calmed)")
+                   "+ always calmed   − never calmed   a chosen from usage", name=lambda it: it[2:])
 
     def _calm_toggle(self, item, names, extra):
         """Enter: (none / from usage) -> always -> never -> none; the list stays open."""
@@ -534,7 +693,7 @@ class Editor:
 
     def _target(self, t):
         if t == core.STAY:
-            return "stay (no away profile)"
+            return "stay"
         return self.draft["profiles"][t]["label"] if t else "off"
 
     def _signal_picker(self, i):

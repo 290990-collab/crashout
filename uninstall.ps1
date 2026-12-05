@@ -27,8 +27,8 @@ try {
     Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -like '*pcopt_agent.py*' } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     'agent removed'
-    if (Test-Path "$data\services.json") { & (Join-Path $repo 'scripts\servizi_audio.ps1') -Restore; 'audio services restored' }
-    if (Get-ScheduledTask -TaskName PcOptMonitor -ErrorAction SilentlyContinue) { & (Join-Path $repo 'scripts\monitor_rimuovi.ps1') }
+    if (Test-Path "$data\services.json") { & (Join-Path $repo 'scripts\audio_services.ps1') -Restore; 'audio services restored' }
+    if (Get-ScheduledTask -TaskName PcOptMonitor -ErrorAction SilentlyContinue) { & (Join-Path $repo 'scripts\monitor_remove.ps1') }
     if ($DeleteData) {
         Remove-Item $dst, $data -Recurse -Force -ErrorAction SilentlyContinue
         'program and data deleted'

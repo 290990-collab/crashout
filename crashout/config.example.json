@@ -5,30 +5,26 @@
   "away_after_s": 900,
   "default_profile": "normal",
   "away_profile": "server",
-  "monitor": {"interval_s": 10, "interval_s_by_profile": {"audio": 2}, "keep_days": 14,
+  "monitor": {"interval_s": 10, "keep_days": 14,
               "min_cpu_core_pct": 0.5, "min_io_kbs": 64, "min_ws_mb": 300, "full_every_min": 60},
   "report": {"keep_summary_days": 90},
   "alerts": {"every_min": 60},
-  "signals": {"call": "stay", "recording": "stay", "render": "stay", "media": "stay", "download": "stay",
+  "signals": {"asio": null, "fullscreen_gpu": "game", "vram_headless": null,
+              "call": "stay", "recording": "stay", "render": "stay", "media": "stay", "download": "stay",
               "remote": "stay", "battery": null},
-  "calm": {"apps": ["chrome.exe", "msedge.exe", "code.exe", "onedrive.exe", "phoneexperiencehost.exe"]},
+  "calm": {"apps": ["chrome.exe", "msedge.exe", "onedrive.exe", "phoneexperiencehost.exe"]},
   "notes": {
     "done": [],
     "refused": []
   },
   "profiles": {
-    "audio":  {"label": "Audio",    "priority": 30, "plan": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "calm": true},
-    "game":   {"label": "Game",     "priority": 25, "plan": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", "calm": true},
-    "ai":     {"label": "AI model", "priority": 20, "plan": "381b4222-f694-41f0-9685-ff5bb260df2e"},
-    "normal": {"label": "Normal",   "priority": 10, "plan": "381b4222-f694-41f0-9685-ff5bb260df2e"},
-    "server": {"label": "Server",   "priority": 0,  "plan": "381b4222-f694-41f0-9685-ff5bb260df2e"}
+    "game":   {"label": "Game",   "priority": 20, "calm": true},
+    "normal": {"label": "Normal", "priority": 10},
+    "server": {"label": "Server", "priority": 0}
   },
   "rules": [
-    {"profile": "audio", "prefix": ["cubase", "nuendo", "ableton live", "fl64", "fl.exe", "studio one", "protools",
-                                    "spectralayers", "wavelab", "dorico", "resolve"]},
     {"profile": "game",
      "path": ["C:\\Program Files (x86)\\Steam\\steamapps\\common", "C:\\Program Files\\Epic Games",
-              "C:\\Program Files\\EA Games", "C:\\XboxGames"]},
-    {"profile": "ai", "prefix": ["llama-server", "ollama", "koboldcpp", "lm studio"]}
+              "C:\\Program Files\\EA Games", "C:\\XboxGames"]}
   ]
 }

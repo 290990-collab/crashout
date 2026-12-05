@@ -8,7 +8,7 @@
 
 </div>
 
-CRASHOUT watches what you are doing on your PC and switches Windows to the right setup for it: a DAW starts the Audio profile, a game starts Game, a PC left alone goes to a quiet Server profile. Each profile can set its own power plan and slow down background apps so they do not steal CPU time from what you are doing.
+CRASHOUT watches what you are doing on your PC and switches Windows to the right setup for it: a game starts the Game profile, a PC left alone goes to a quiet Server profile, and you can add a profile for anything else you do (music, video editing, a local AI model...). Each profile can set its own power plan and slow down background apps so they do not steal CPU time from what you are doing.
 
 It also keeps a light log of what every process costs (CPU, RAM, disk), warns you about serious errors in the event log, tracks what gets installed, and exports everything as one Markdown file for an AI assistant, whose answer you can review and apply change by change.
 
@@ -64,9 +64,9 @@ To update, download the new version and run `install.ps1` again: your config and
 > A new install starts in **observe mode**: CRASHOUT recognises the profiles, logs every switch and shows it, but changes nothing on the PC (no power plan, no calm, no services). History marks those switches with `(observe)`. When the profiles match what you do, set Settings ▸ *Actions on the PC* to `act` and press `S`.
 
 > [!NOTE]
-> The example config uses the standard High performance plan for Audio and Game and Balanced for the rest. A PC without High performance falls back to Balanced and tells you once. Choose the plans in Profiles with `P`.
+> The example profiles do not change the power plan: PCs have different plans (a laptop may list only Balanced). Choose one per profile in Profiles with `P`, which lists the plans of this PC and can create a High performance plan when there is none. A plan that is later deleted falls back to Balanced, with one notification.
 
-**Optional: audio services on demand.** Audio plugins often install licensing and helper services that run all day. `install.ps1 -AudioServices` sets the services of known audio vendors (iLok / PACE, Native Instruments, Universal Audio, Waves, Arturia, iZotope, Steinberg and others) that start with Windows to Manual, saving their original start type; the monitor then starts them only while the Audio profile is active. In `C:\ProgramData\PcOpt\services.json` a service can also be started by the program that needs it (`"VendorService": ["@audio", "vendor app.exe"]`); the list is kept when the script runs again.
+**Optional: audio services on demand.** Audio plugins often install licensing and helper services that run all day. `install.ps1 -AudioServices` sets the services of known audio vendors (iLok / PACE, Native Instruments, Universal Audio, Waves, Arturia, iZotope, Steinberg and others) that start with Windows to Manual, saving their original start type; the monitor then starts them only while a profile named `audio` is active (make it first with `+` in Profiles: without it the option is skipped). In `C:\ProgramData\PcOpt\services.json` a service can also be started by the program that needs it (`"VendorService": ["@audio", "vendor app.exe"]`); the list is kept when the script runs again.
 
 ## Uninstall
 
@@ -83,15 +83,13 @@ Audio services set to Manual by CRASHOUT get their original start type back.
 
 | Profile | Starts when | Default plan | Calms background apps |
 |---|---|---|---|
-| Audio | A DAW runs (Cubase, Ableton Live, FL Studio, Studio One...) | High performance | Yes |
-| Game | A program from a game library folder runs (Steam, Epic, EA, Xbox) | High performance | Yes |
-| AI model | A local model server runs (llama-server, Ollama, KoboldCpp, LM Studio) | Balanced | No |
-| Normal | Nothing above runs | Balanced | No |
-| Server | Nobody touched mouse or keyboard for 15 minutes | Balanced | No |
+| Game | A program from a game library folder runs (Steam, Epic, EA, Xbox), or an app fills the screen and keeps the GPU busy | not changed | Yes |
+| Normal | Nothing above runs | not changed | No |
+| Server | Nobody touched mouse or keyboard for 15 minutes | not changed | No |
 
-These are the example profiles: you can rename them, add your own (`+` in Profiles) and remove them.
+These are the example profiles: add your own (`+` in Profiles, e.g. Audio for a DAW, AI for a local model server), give them apps (`N`) and a plan (`P`), rename or remove them.
 
-- **Priority.** If more profiles match, the highest priority wins (Audio over Game over AI model).
+- **Priority.** If more profiles match, the highest priority wins (a new profile goes just below the selected one).
 - **Hold.** After the app closes the profile stays for `hold_s` seconds (60), so restarting the app does not flip the plan back and forth.
 - **Plan.** The power plan changes only when the profile changes: a plan you pick by hand stays until the next switch. A profile without a plan leaves the plan alone.
 - **Calm.** While a calm profile runs, the apps in the calm list and up to 8 apps that the monitor saw using the most CPU get below-normal priority and Windows' efficiency mode. Programs they start meanwhile are put back too. Never touched: processes playing audio, Windows' own processes, the apps that start a profile.
@@ -102,9 +100,9 @@ These are the example profiles: you can rename them, add your own (`+` in Profil
 
 | Signal | An app is learned when it | Default profile |
 |---|---|---|
-| `asio` | loads an ASIO audio driver | Audio |
+| `asio` | loads an ASIO audio driver (a DAW) | off |
 | `fullscreen_gpu` | fills the screen and keeps the GPU 3D engine busy | Game |
-| `vram_headless` | holds GBs of video memory with no window | AI model |
+| `vram_headless` | holds GBs of video memory with no window (a local AI model) | off |
 
 **Live signals.** They say what you are doing right now and hold only while it lasts. Each one starts a profile, or `stay` (the PC is not treated as unattended, so the away profile waits), or is off:
 
@@ -125,7 +123,8 @@ These are the example profiles: you can rename them, add your own (`+` in Profil
 | `Tab`, `←` `→`, mouse click | change tab |
 | `↑` `↓`, `PgUp` `PgDn`, `Home`, wheel | scroll (select, in Profiles, Settings and AI) |
 | `Q` | quit (with unsaved changes the first `Q` only warns) |
-| `Esc` | close a list or a prompt |
+| `Esc` | close a list or a prompt (in a list, first clears what you typed) |
+| letters in a list | find: the list shows only what contains them |
 
 The keys of what is on screen are always listed at the bottom: a list or a prompt opened inside a tab shows its own. The last message (saved, applied, an error) appears under them and goes away after 15 seconds.
 
@@ -171,8 +170,8 @@ The list of profiles with their plan and number of apps; below it, the selected 
 | Key | Does |
 |---|---|
 | `↑` `↓` | select a profile |
-| `P` | next power plan, then "not changed" |
-| `N` | add an app that has a window open now |
+| `P` | power plan: the plans of this PC, "not changed", or a new High performance plan when there is none |
+| `N` | add an app: open now, running in the background, or installed; type to find one, or type any name (an exe name prefix) |
 | `X` | remove an app (a learned one is forgotten and not learned again) |
 | `C` | calm on / off |
 | `L` | calm list: always, never, or chosen from usage |
@@ -246,7 +245,7 @@ Every import, apply and discard goes to `logs\proposals.jsonl`; administrator ac
 | Keep profile after app closes | `hold_s` | 60 s |
 | Server profile after idle | `away_after_s` | 15 min |
 | Monitor sample every | `monitor.interval_s` | 10 s |
-| Monitor sample in Audio | `monitor.interval_s_by_profile.audio` | 2 s |
+| Monitor sample in a profile | `monitor.interval_s_by_profile.<profile>` (shown for a profile named `audio`) | as above |
 | Log processes above CPU, I/O, RAM | `monitor.min_cpu_core_pct`, `min_io_kbs`, `min_ws_mb` | 0.5 %/core, 64 KB/s, 300 MB |
 | Snapshot of all processes | `monitor.full_every_min` | 60 min |
 | Keep monitor files | `monitor.keep_days` | 14 days |
@@ -287,7 +286,7 @@ The report also works without the console: `python C:\Tools\pc-opt\pcopt\pcopt_r
 
 | Command | What it does |
 |---|---|
-| `python -m unittest test_pcopt` (inside `crashout`) | the tests, against `config.example.json` |
+| `python -m unittest test_pcopt` (inside `crashout`) | the tests (a fixed config inside the test file, and `config.example.json`) |
 | `python scripts\deploy.py` | tests, then copies the changed code to the install folder and restarts the agent (no administrator rights) |
-| `scripts\monitor_installa.ps1` (administrator) | compiles and restarts the monitor after a change to `monitor\PcOptMonitor.cs` or the scripts it brings (`deploy.py` says when) |
+| `scripts\monitor_install.ps1` (administrator) | compiles and restarts the monitor after a change to `monitor\PcOptMonitor.cs` or the scripts it brings (`deploy.py` says when) |
 | `python crashout\assets\icon_gen.py preview.png icon.ico` | rebuilds the pixel art icon |
